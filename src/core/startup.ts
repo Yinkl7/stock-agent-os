@@ -1,0 +1,36 @@
+import type { Config } from './config.js';
+import type { FeishuBot, OnMessage } from '../im/feishu.js';
+import { Team, type RunAi } from './team.js';
+
+type Connect = (appId: string, appSecret: string, handler: OnMessage) => Promise<FeishuBot>;
+export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void }> {
+  const bots = new Map<string, FeishuBot>();
+  let accepting = false;
+  const close = () => {
+    accepting = false;
+    for (const bot of bots.values()) bot.close();
+    bots.clear();
+  };
+  const team = new Team(config, runAi, async (botId, messageId, text) => {
+    const bot = bots.get(botId);
+    if (!bot) throw new Error('机器人尚未就绪');
+    await bot.reply(messageId, text);
+  });
+  let startingId = '';
+  try {
+    for (const bot of config.bots) {
+      startingId = bot.id;
+      await prepareWorkspace(bot.workspace);
+      const connection = await connect(bot.appId, bot.appSecret, async message => {
+        if (accepting) await team.handle(bot.id, message);
+      });
+      bots.set(bot.id, connection);
+      console.info(`[飞书] bot=${bot.id} 名称=${connection.identity.name} 已连接`);
+    }
+    accepting = true;
+    return { close };
+  } catch {
+    close();
+    throw new Error(`机器人 ${startingId} 启动失败，请检查工作目录、网络、应用凭证、机器人能力与长连接配置。暂不使用的机器人请在 bots.json 中设置 enabled=false。`);
+  }
+}

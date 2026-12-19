@@ -1,0 +1,156 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { BotConfig, CliId } from '../core/config.js';
+import { actionJsonSchema, parseAction, type Action } from '../core/protocol.js';
+
+export interface Invocation { command: string; args: string[] }
+export function buildInvocation(cli: CliId, schemaPath: string): Invocation {
+  if (cli === 'claude') return {
+    command: 'claude',
+    args: ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(actionJsonSchema),
+      '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+      '--setting-sources', '', '--settings', '{"disableAllHooks":true}',
+      '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk'],
+  };
+  return {
+    command: 'codex',
+    args: ['exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+      '--sandbox', 'read-only', '--skip-git-repo-check',
+      '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
+      '--disable', 'plugins', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--disable', 'view_image',
+      '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
+      '--output-schema', schemaPath, '-'],
+  };
+}
+export function childEnvironment(env: NodeJS.ProcessEnv, credentialNames: string[]): NodeJS.ProcessEnv {
+  const result = { ...env };
+  for (const name of Object.keys(result)) {
+    if (name.startsWith('FEISHU_') || name === 'BOTS_CONFIG' || name === 'CLAUDECODE' || credentialNames.includes(name)) delete result[name];
+  }
+  return result;
+}
+export function decodeClaude(output: string): Action {
+  const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
+  return parseAction(envelope.structured_output);
+}
+export function decodeCodex(output: string): Action {
+  let result: string | undefined;
+  let completed = false;
+  for (const line of output.split('\n').filter(line => line.trim())) {
+    const event = z.object({ type: z.string(), item: z.unknown().optional() }).parse(JSON.parse(line));
+    if (event.type === 'turn.failed' || event.type === 'error') throw new Error('Codex 任务失败');
+    if (event.type === 'turn.completed') completed = true;
+    if (event.type === 'item.completed') {
+      const item = z.object({ type: z.string(), text: z.string().optional() }).parse(event.item);
+      if (item.type === 'agent_message' && item.text) result = item.text;
+    }
+  }
+  if (!completed || !result) throw new Error('Codex 未完成任务');
+  return parseAction(JSON.parse(result));
+}
+
+export function runProcess(invocation: Invocation, input: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error('任务已取消')); return; }
+    const grouped = process.platform !== 'win32';
+    const child = spawn(invocation.command, invocation.args, { cwd, env, shell: false, detached: grouped, stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = '';
+    let stderr = '';
+    let bytes = 0;
+    let failure: Error | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const kill = (value: NodeJS.Signals) => {
+      if (!child.pid) return;
+      try { if (grouped) process.kill(-child.pid, value); else child.kill(value); } catch { /* 进程可能已经退出 */ }
+    };
+    const stop = (error: Error) => {
+      if (failure) return;
+      failure = error;
+      kill('SIGTERM');
+      killTimer = setTimeout(() => kill('SIGKILL'), 500);
+      killTimer.unref();
+    };
+    const timer = setTimeout(() => stop(new Error('AI 调用超时')), timeoutMs);
+    const onAbort = () => stop(new Error('任务已取消'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > 2_000_000) { stop(new Error('AI 输出超过限制')); return; }
+      output += chunk;
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      const remaining = 8192 - Buffer.byteLength(stderr);
+      if (remaining > 0) stderr += chunk.subarray(0, remaining).toString('utf8');
+      if (bytes > 2_000_000) stop(new Error('AI 输出超过限制'));
+    });
+    // 提前退出的 CLI 可能关闭 stdin，避免 EPIPE 成为未处理事件。
+    child.stdin.on('error', () => {});
+    child.on('error', () => { cleanup(); reject(new Error(`无法启动 ${invocation.command}，请检查安装和工作目录`)); });
+    child.on('close', code => {
+      cleanup();
+      if (failure) reject(failure);
+      else if (code !== 0) {
+        const diagnostic = classifyOutput(output);
+        reject(new Error(`AI CLI 异常退出，退出码 ${code} stderr_category=${classifyStderr(stderr)} output_category=${diagnostic.category} output_subtype=${diagnostic.subtype} output_detail=${diagnostic.detail}`));
+      }
+      else resolve(output);
+    });
+    child.stdin.end(input);
+  });
+}
+
+function classifyStderr(stderr: string): string {
+  if (/unknown (?:option|argument)|invalid (?:option|argument)|unrecognized option|unknown flag/i.test(stderr)) return 'invalid_arguments';
+  if (/unauthori[sz]ed|authentication|not logged in|login required|invalid api key/i.test(stderr)) return 'authentication';
+  if (/rate.?limit|too many requests|\b429\b|overloaded/i.test(stderr)) return 'rate_limit';
+  if (/network|fetch failed|connection|timed? ?out|ECONN[A-Z]+/i.test(stderr)) return 'network';
+  if (/permission denied|\bforbidden\b|\bEACCES\b/i.test(stderr)) return 'permission';
+  return stderr.trim() ? 'other' : 'empty';
+}
+
+function classifyOutput(output: string): { category: string; subtype: string; detail: string } {
+  try {
+    const value: unknown = JSON.parse(output);
+    if (typeof value === 'object' && value !== null && 'type' in value && 'is_error' in value
+      && value.type === 'result' && value.is_error === true) {
+      const result = 'result' in value && typeof value.result === 'string' ? value.result : '';
+      const category = classifyStderr(result);
+      const detail = /not logged in|login required|please run.{0,20}login/i.test(result) ? 'login_required'
+        : /expired|invalid.{0,12}token|unauthori[sz]ed|\b401\b/i.test(result) ? 'token_rejected'
+        : /organization|organi[sz]ation|policy|administrator|admin approval/i.test(result) ? 'organization_policy'
+        : /api key/i.test(result) ? 'api_key'
+        : category === 'empty' ? 'no_result_text'
+        : category;
+      const subtype = 'subtype' in value && typeof value.subtype === 'string' && /^[a-z0-9_-]{1,48}$/i.test(value.subtype)
+        ? value.subtype
+        : 'unavailable';
+      return { category: category === 'empty' ? 'structured_error' : category, subtype, detail };
+    }
+  } catch { /* CLI stdout may not be JSON */ }
+  const category = classifyStderr(output);
+  return { category, subtype: 'unavailable', detail: category === 'empty' ? 'no_result_text' : category };
+}
+
+export function createRunner(timeoutMs: number, credentialNames: string[], signal?: AbortSignal, invocationFactory: typeof buildInvocation = buildInvocation) {
+  const env = childEnvironment(process.env, credentialNames);
+  return async (bot: BotConfig, prompt: string): Promise<Action> => {
+    const directory = await mkdtemp(join(tmpdir(), 'stock-agent-'));
+    try {
+      const schemaPath = join(directory, 'action.schema.json');
+      await writeFile(schemaPath, JSON.stringify(actionJsonSchema), { mode: 0o600 });
+      const output = await runProcess(invocationFactory(bot.defaultCli, schemaPath), prompt, bot.workspace, env, timeoutMs, signal);
+      try { return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output); }
+      catch { throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本'); }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  };
+}

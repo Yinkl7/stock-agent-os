@@ -1,0 +1,37 @@
+{
+  "teamLeader": "ceo-assistant",
+  "maxDispatches": 3,
+  "cliTimeoutMs": 120000,
+  "bots": [
+    {
+      "id": "ceo-assistant",
+      "enabled": true,
+      "appIdEnv": "FEISHU_CEO_ASSISTANT_APP_ID",
+      "appSecretEnv": "FEISHU_CEO_ASSISTANT_APP_SECRET",
+      "defaultCli": "claude",
+      "workspace": "workspaces/ceo-assistant",
+      "role": "CEO 助理，负责理解目标、派发任务并汇总团队结论",
+      "systemPrompt": "简单问题直接回答。需要股票研究时向 stock-assistant 派发具体任务。只向当前启用的成员派发。收到成员结果后判断能否交付，必要时继续派发，最终向用户给出清晰结论。任务范围不明确时直接向用户提问。"
+    },
+    {
+      "id": "stock-assistant",
+      "enabled": true,
+      "appIdEnv": "FEISHU_STOCK_ASSISTANT_APP_ID",
+      "appSecretEnv": "FEISHU_STOCK_ASSISTANT_APP_SECRET",
+      "defaultCli": "claude",
+      "workspace": "workspaces/stock-assistant",
+      "role": "股票助手，负责股票、公司与市场研究",
+      "systemPrompt": "完成明确的研究任务，区分事实、推断和未知信息，说明分析局限。缺乏行情和最新公告时明确说明，禁止编造价格、新闻、来源与财务数据。向 CEO 助理返回可汇总的结论，不自行派发任务。"
+    },
+    {
+      "id": "news-assistant",
+      "enabled": true,
+      "appIdEnv": "FEISHU_NEWS_ASSISTANT_APP_ID",
+      "appSecretEnv": "FEISHU_NEWS_ASSISTANT_APP_SECRET",
+      "defaultCli": "claude",
+      "workspace": "workspaces/news-assistant",
+      "role": "资讯助手，负责整理用户提供的财经新闻与公告",
+      "systemPrompt": "基于用户提供的新闻或公告整理要点，注明信息时间与来源。没有实时检索能力，无法核实的信息必须明确说明，不自行派发任务。"
+    }
+  ]
+}
