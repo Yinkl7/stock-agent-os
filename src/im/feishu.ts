@@ -2,22 +2,45 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 import { z } from 'zod';
 import type { IncomingMessage } from './messages.js';
 import { describeIncomingEvent, parseIncoming, splitText } from './messages.js';
+import type { CardJson } from './card.js';
 
 export interface BotIdentity { openId: string; name: string }
 export type OnMessage = (message: IncomingMessage) => Promise<void>;
+export interface CardAction { operatorOpenId: string; messageId: string; value: Record<string, unknown> }
+export interface CardActionResponse { toast?: { type: 'success' | 'info' | 'warning' | 'error'; content: string } }
+export type OnCardAction = (action: CardAction) => Promise<CardActionResponse | undefined>;
 export interface FeishuBot {
   readonly identity: BotIdentity;
   reply(messageId: string, text: string): Promise<void>;
+  replyCard(messageId: string, card: CardJson): Promise<string>;
+  updateCard(messageId: string, card: CardJson): Promise<void>;
   close(): void;
 }
 export interface FeishuPorts {
   fetchIdentity(): Promise<unknown>;
   reply(messageId: string, text: string): Promise<unknown>;
-  start(handler: (event: unknown) => void): Promise<void>;
+  replyCard(messageId: string, card: CardJson): Promise<unknown>;
+  updateCard(messageId: string, card: CardJson): Promise<unknown>;
+  start(handler: (event: unknown) => void, onCardAction?: (event: unknown) => CardActionResponse | undefined | Promise<CardActionResponse | undefined>): Promise<void>;
   close(): void;
 }
 const identitySchema = z.object({ code: z.literal(0), bot: z.object({ open_id: z.string().min(1), app_name: z.string().min(1) }) });
 const replySchema = z.object({ code: z.literal(0), data: z.object({ message_id: z.string().min(1) }) });
+const cardUpdateSchema = z.object({ code: z.literal(0) });
+
+function parseCardAction(event: unknown): CardAction | undefined {
+  const parsed = z.object({
+    operator: z.object({ open_id: z.string().min(1) }),
+    context: z.object({ open_message_id: z.string().min(1) }),
+    action: z.object({ value: z.record(z.string(), z.unknown()) }),
+  }).safeParse(event);
+  if (!parsed.success) return;
+  return {
+    operatorOpenId: parsed.data.operator.open_id,
+    messageId: parsed.data.context.open_message_id,
+    value: parsed.data.action.value,
+  };
+}
 
 export function safeFeishuErrorCode(error: unknown): string {
   if (typeof error !== 'object' || error === null) return 'unavailable';
@@ -35,7 +58,7 @@ export function safeFeishuErrorCode(error: unknown): string {
   return 'unavailable';
 }
 
-export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage): Promise<FeishuBot> {
+export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage, onCardAction?: OnCardAction): Promise<FeishuBot> {
   let stage = 'identity';
   try {
     const identityResponse = await ports.fetchIdentity();
@@ -57,6 +80,14 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage): P
       if (message) void Promise.resolve().then(() => onMessage(message)).catch(() => {
         console.error('[飞书] 消息处理失败，请检查本地 CLI 和机器人权限');
       });
+    }, async event => {
+      const action = parseCardAction(event);
+      if (!action || !onCardAction) return undefined;
+      try { return await onCardAction(action); }
+      catch {
+        console.error('[飞书] 卡片操作处理失败');
+        return { toast: { type: 'error', content: '操作失败，请稍后重试。' } };
+      }
     });
     return {
       identity,
@@ -65,6 +96,14 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage): P
           try { replySchema.parse(await ports.reply(messageId, chunk)); }
           catch { throw new Error('飞书回复失败，请检查机器人是否在群内以及发送消息权限'); }
         }
+      },
+      async replyCard(messageId, card) {
+        try { return replySchema.parse(await ports.replyCard(messageId, card)).data.message_id; }
+        catch { throw new Error('飞书卡片发送失败，请检查机器人权限'); }
+      },
+      async updateCard(messageId, card) {
+        try { cardUpdateSchema.parse(await ports.updateCard(messageId, card)); }
+        catch { throw new Error('飞书卡片更新失败，请检查机器人权限'); }
       },
       close: () => ports.close(),
     };
@@ -75,7 +114,7 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage): P
   }
 }
 
-export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMessage): Promise<FeishuBot> {
+export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMessage, onCardAction?: OnCardAction): Promise<FeishuBot> {
   // SDK 错误对象可能包含请求头和凭证，只输出固定诊断信息。
   const logger: Lark.Logger = {
     error: () => console.error('[飞书 SDK] 请求或连接失败，请检查网络及应用配置'),
@@ -89,7 +128,9 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
   return connectFeishu({
     fetchIdentity: () => client.request({ url: '/open-apis/bot/v3/info', method: 'GET', timeout: 15000 }),
     reply: (messageId, text) => client.im.message.reply({ path: { message_id: messageId }, data: { content: JSON.stringify({ text }), msg_type: 'text' } }),
-    start: handler => new Promise<void>((resolve, reject) => {
+    replyCard: (messageId, card) => client.im.message.reply({ path: { message_id: messageId }, data: { content: JSON.stringify(card), msg_type: 'interactive' } }),
+    updateCard: (messageId, card) => client.im.message.patch({ path: { message_id: messageId }, data: { content: JSON.stringify(card) } }),
+    start: (handler, cardActionHandler) => new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('飞书长连接启动超时')), 30000);
       const finish = (error?: Error) => {
         clearTimeout(timer);
@@ -97,6 +138,7 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       };
       const dispatcher = new Lark.EventDispatcher({ loggerLevel: Lark.LoggerLevel.warn, logger }).register({
         'im.message.receive_v1': handler,
+        ...(cardActionHandler ? { 'card.action.trigger': cardActionHandler } : {}),
       });
       ws = new Lark.WSClient({ appId, appSecret, loggerLevel: Lark.LoggerLevel.warn, logger,
         source: 'stock-agent-os', handshakeTimeoutMs: 10000,
@@ -107,5 +149,5 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       void ws.start({ eventDispatcher: dispatcher }).catch(() => finish(new Error('飞书长连接启动失败')));
     }),
     close: () => ws?.close({ force: true }),
-  }, onMessage);
+  }, onMessage, onCardAction);
 }

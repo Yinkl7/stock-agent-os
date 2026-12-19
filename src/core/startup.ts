@@ -1,8 +1,8 @@
 import type { Config } from './config.js';
-import type { FeishuBot, OnMessage } from '../im/feishu.js';
+import type { FeishuBot, OnCardAction, OnMessage } from '../im/feishu.js';
 import { Team, type RunAi } from './team.js';
 
-type Connect = (appId: string, appSecret: string, handler: OnMessage) => Promise<FeishuBot>;
+type Connect = (appId: string, appSecret: string, handler: OnMessage, onCardAction?: OnCardAction) => Promise<FeishuBot>;
 export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void }> {
   const bots = new Map<string, FeishuBot>();
   let accepting = false;
@@ -15,6 +15,17 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
     const bot = bots.get(botId);
     if (!bot) throw new Error('机器人尚未就绪');
     await bot.reply(messageId, text);
+  }, {
+    async replyCard(botId, messageId, card) {
+      const bot = bots.get(botId);
+      if (!bot) throw new Error('机器人尚未就绪');
+      return bot.replyCard(messageId, card);
+    },
+    async updateCard(botId, cardMessageId, card) {
+      const bot = bots.get(botId);
+      if (!bot) throw new Error('机器人尚未就绪');
+      await bot.updateCard(cardMessageId, card);
+    },
   });
   let startingId = '';
   try {
@@ -23,7 +34,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       await prepareWorkspace(bot.workspace);
       const connection = await connect(bot.appId, bot.appSecret, async message => {
         if (accepting) await team.handle(bot.id, message);
-      });
+      }, async action => team.handleCardAction(bot.id, action));
       bots.set(bot.id, connection);
       console.info(`[飞书] bot=${bot.id} 名称=${connection.identity.name} 已连接`);
     }

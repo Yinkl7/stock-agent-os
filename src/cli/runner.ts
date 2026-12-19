@@ -143,12 +143,14 @@ function classifyOutput(output: string): { category: string; subtype: string; de
 
 export function createRunner(timeoutMs: number, credentialNames: string[], signal?: AbortSignal, invocationFactory: typeof buildInvocation = buildInvocation) {
   const env = childEnvironment(process.env, credentialNames);
-  return async (bot: BotConfig, prompt: string): Promise<Action> => {
+  return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal): Promise<Action> => {
     const directory = await mkdtemp(join(tmpdir(), 'stock-agent-'));
     try {
       const schemaPath = join(directory, 'action.schema.json');
       await writeFile(schemaPath, JSON.stringify(actionJsonSchema), { mode: 0o600 });
-      const output = await runProcess(invocationFactory(bot.defaultCli, schemaPath), prompt, bot.workspace, env, timeoutMs, signal);
+      const combinedSignal = signal && taskSignal ? AbortSignal.any([signal, taskSignal])
+        : taskSignal ?? signal;
+      const output = await runProcess(invocationFactory(bot.defaultCli, schemaPath), prompt, bot.workspace, env, timeoutMs, combinedSignal);
       try { return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output); }
       catch { throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本'); }
     } finally { await rm(directory, { recursive: true, force: true }); }
