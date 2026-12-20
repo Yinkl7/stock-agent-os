@@ -6,6 +6,7 @@ export interface Evidence {
   incomplete: boolean;
   completed: boolean;
   links: Array<{ title: string; url: string; excerpts: string[] }>;
+  reads: Array<{ url: string; title: string; publishedAt: string; summary: string; status: 'success' | 'failed' | 'not_read' }>;
 }
 export interface Source { id: string; title: string; url: string; summary: string; publishedAt: string }
 export interface SearchLink { title: string; url: string }
@@ -17,7 +18,7 @@ export interface SearchReport {
   searchLinks?: SearchLink[];
   gap: string;
 }
-const item = z.strictObject({ url: z.string(), summary: z.string().trim().min(1).max(350), event: z.string().trim().min(1), primary: z.boolean() });
+const item = z.strictObject({ url: z.string(), summary: z.string().trim().min(1).max(700), event: z.string().trim().min(1), primary: z.boolean() });
 const selection = z.strictObject({
   kind: z.enum(['news', 'background']), items: z.array(z.unknown()),
   limit: z.number().int().positive().optional(), from: z.iso.date().optional(), to: z.iso.date().optional(),
@@ -28,7 +29,7 @@ export function localTime(ms: number, zone = 'Asia/Shanghai'): string {
 }
 
 // CLI 不提供单独的发布时间。只读带发布标识的时间，保留日期/分钟/秒精度。
-function publication(text: string, zone: string) {
+function publication(text: string, zone: string): { day: string; label: string; stamp?: number } | undefined {
   const match = /(?:发布时间|发布日期|发布于|发表于|published(?: on| at)?)\s*[:：]?\s*(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})日?(?:[ T](\d\d?):(\d\d)(:\d\d)?(Z|[+-]\d\d:\d\d)?)?/i.exec(text);
   if (!match) return;
   const [,year,month,day,hour,minute,seconds,offset] = match;
@@ -41,6 +42,15 @@ function publication(text: string, zone: string) {
   return { day: label.slice(0,10), label, stamp };
 }
 
+function ssePublication(url: string): { day: string; label: string } | undefined {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return; }
+  if (parsed.hostname !== 'static.sse.com.cn') return;
+  const match = /^\/disclosure\/listedinfo\/announcement\/c\/new\/(\d{4}-\d{2}-\d{2})\//.exec(parsed.pathname);
+  if (!match || !z.iso.date().safeParse(match[1]).success) return;
+  return { day: match[1]!, label: match[1]! };
+}
+
 export function verifyNews(text: string, evidence: Evidence, cutoff: number, searched: number, goal: string): SearchReport {
   const links = new Map<string, SearchLink>();
   for (const link of evidence.links) if (!links.has(link.url)) links.set(link.url, { title: link.title, url: link.url });
@@ -48,10 +58,12 @@ export function verifyNews(text: string, evidence: Evidence, cutoff: number, sea
   function finish(status: SearchReport['status'], gap: string) { return { ...report, status, gap }; }
   const invalid = () => finish('unverified', '无法核实本次检索结果或来源，请重试。');
   const empty = () => finish('empty', '本次检索未找到匹配资料，无法据此判断事件是否发生。');
+  const requiresRead = /公告/.test(goal);
+  const hasReadEvidence = requiresRead && evidence.reads.some(read => read.status === 'success' && links.has(read.url));
   if (!evidence.called) return finish('missing', '未调用 WebSearch，无法核实本次资讯。');
-  if (!evidence.links.length && evidence.failed) return finish('failed', '检索失败，请稍后重试。');
-  if (!evidence.completed) return invalid();
-  if (!evidence.links.length) return evidence.incomplete ? invalid() : empty();
+  if (!evidence.links.length && evidence.failed && !hasReadEvidence) return finish('failed', '检索失败，请稍后重试。');
+  if (!evidence.completed && !hasReadEvidence) return invalid();
+  if (!evidence.links.length && !hasReadEvidence) return evidence.incomplete ? invalid() : empty();
   let plan: z.infer<typeof selection>;
   try {
     plan = selection.parse(JSON.parse(text));
@@ -76,26 +88,42 @@ export function verifyNews(text: string, evidence: Evidence, cutoff: number, sea
   const recent = kind === 'news';
   const requested = limit ?? (recent ? 10 : undefined);
   const candidates = new Map<string,z.infer<typeof item>>();
-  let rejected = evidence.incomplete;
-  for (const raw of plan.items) {
-    const parsed = item.safeParse(raw);
-    if (!parsed.success) { rejected = true; continue; }
-    candidates.set(parsed.data.url, parsed.data);
+  let rejected = requiresRead ? false : evidence.incomplete;
+  if (requiresRead) {
+    for (const read of evidence.reads) {
+      if (read.status === 'success' && !links.has(read.url)) { rejected = true; continue; }
+      if (read.status !== 'success' || !read.summary.trim() || !read.title) continue;
+      candidates.set(read.url, { url: read.url, summary: read.summary, event: read.url, primary: true });
+    }
+  } else {
+    for (const raw of plan.items) {
+      const parsed = item.safeParse(raw);
+      if (!parsed.success) { rejected = true; continue; }
+      candidates.set(parsed.data.url, parsed.data);
+    }
   }
   type Row = { source: Source; event: string; primary: boolean; order: number; stamp: number; extra: boolean };
   const rows: Row[] = [];
-  for (const link of evidence.links) {
+  const sources = requiresRead
+    ? evidence.reads.filter(read => read.status === 'success' && links.has(read.url)).map(read => ({ title: read.title, url: read.url, excerpts: [] as string[] }))
+    : evidence.links;
+  for (const link of sources) {
     const choice = candidates.get(link.url);
     if (!choice) continue;
-    const { summary, primary, event } = choice;
+    const { primary, event } = choice;
+    const read = evidence.reads.find(item => item.url === link.url && item.status === 'success');
+    if (requiresRead && (!read || !read.summary.trim() || !read.title)) { rejected = true; continue; }
+    const summary = requiresRead ? read!.summary : choice.summary;
     const excerpt = link.excerpts.find(line => line.replace(link.url,'').includes(summary));
-    if (!link.title.includes(summary) && !excerpt) continue;
+    if (!requiresRead && !link.title.includes(summary) && !excerpt) continue;
     candidates.delete(link.url);
-    const time = publication([link.title, ...link.excerpts].join('\n'), zone);
+    const title = requiresRead ? read!.title : link.title;
+    const time: { day: string; label: string; stamp?: number } | undefined = publication([title, read?.publishedAt ? '发布日期 '+read.publishedAt : '', ...link.excerpts].join('\n'), zone)
+      ?? (requiresRead ? ssePublication(link.url) : undefined);
     if (time && (time.day > today || (from && time.day < from) || (to && time.day > to) || (time.stamp !== undefined && time.stamp > cutoff))) continue;
     const extra = time ? time.stamp === undefined && time.day === today : recent || !!from || !!to;
     const publishedAt = time ? time.label+(time.stamp === undefined ? '' : ' '+zone) : '未知';
-    rows.push({ source: { id: '', title: link.title, url: link.url, summary, publishedAt }, primary, event, extra, order: rows.length, stamp: time?.stamp ?? 0 });
+    rows.push({ source: { id: '', title, url: link.url, summary, publishedAt }, primary, event, extra, order: rows.length, stamp: time?.stamp ?? 0 });
   }
   rejected ||= candidates.size > 0;
   if (!rows.length) return rejected || evidence.failed ? invalid() : empty();
@@ -105,20 +133,24 @@ export function verifyNews(text: string, evidence: Evidence, cutoff: number, sea
     if (!old || (old.extra && !row.extra) || (old.extra === row.extra && !old.primary && row.primary)) events.set(row.event,row);
   }
   if (recent) {
-    const days = new Map<string, number>();
-    for (const {source} of events.values()) {
-      const date = source.publishedAt.slice(0, 10);
-      days.set(date, (days.get(date) ?? 0) + 1);
-    }
+    const preciseDays = new Set([...events.values()].filter(row => row.stamp !== 0).map(row => row.source.publishedAt.slice(0, 10)));
     for (const row of events.values()) {
-      if ((days.get(row.source.publishedAt) ?? 0) > 1) row.extra = true;
+      if (row.stamp === 0 && preciseDays.has(row.source.publishedAt.slice(0, 10))) row.extra = true;
     }
   }
   const sorted = [...events.values()].sort((a,b) => {
     if (!recent) return Number(b.primary)-Number(a.primary) || a.order-b.order;
     return b.source.publishedAt.slice(0,10).localeCompare(a.source.publishedAt.slice(0,10)) || b.stamp-a.stamp || a.order-b.order;
   });
-  for (const row of sorted) {
+  const uniqueAnnouncements = new Set<string>();
+  const finalRows = requiresRead ? sorted.filter(row => {
+    const title = row.source.title.normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+    const key = row.source.publishedAt.slice(0, 10)+'|'+title;
+    if (uniqueAnnouncements.has(key)) return false;
+    uniqueAnnouncements.add(key);
+    return true;
+  }) : sorted;
+  for (const row of finalRows) {
     const list = row.extra ? report.supplement : report.sources;
     if (requested && list.length >= requested) continue;
     row.source.id = (row.extra ? '补' : 'S')+(list.length+1);

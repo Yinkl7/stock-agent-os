@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { BotConfig, CliId } from '../core/config.js';
 import { collectEvidence, isSearchCall } from './search.js';
@@ -14,8 +15,14 @@ export function buildInvocation(cli: CliId, schemaPath: string, botId?: string):
   if (cli === 'claude') return {
     command: 'claude',
     args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']), '--json-schema', JSON.stringify(actionJsonSchema),
-      '--tools', search ? 'WebSearch' : '', ...(search ? ['--allowedTools', 'WebSearch'] : []),
-      '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+      '--tools', search ? 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url' : '', ...(search ? ['--allowedTools', 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url'] : []),
+      '--strict-mcp-config', '--mcp-config', JSON.stringify(search ? { mcpServers: { deepseek_reader: {
+        command: process.execPath,
+        args: [
+          ...(import.meta.url.endsWith('.ts') ? ['--import', fileURLToPath(import.meta.resolve('tsx'))] : []),
+          fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './deepseek-reader-mcp.ts' : './deepseek-reader-mcp.js', import.meta.url)),
+        ],
+      } } } : { mcpServers: {} }),
       '--setting-sources', '', '--settings', '{"disableAllHooks":true}',
       '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk'],
   };
