@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Config, BotConfig } from './config.js';
-import { buildPrompt, type Action, type Report } from './protocol.js';
+import { jointAnswer, needsSearch, renderNews, type SearchReport } from './news.js';
+import { buildPrompt, type Action, type AiResult, type Report } from './protocol.js';
 import type { IncomingMessage } from '../im/messages.js';
 import { buildAnswerContinuationCard, buildTaskCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse } from '../im/feishu.js';
@@ -22,7 +23,7 @@ function failureDetails(error: unknown): string {
   return 'failure_code=task_error';
 }
 
-export type RunAi = (bot: BotConfig, prompt: string, signal?: AbortSignal) => Promise<Action>;
+export type RunAi = (bot: BotConfig, prompt: string, signal?: AbortSignal, receivedAt?: number, goal?: string) => Promise<AiResult>;
 export type Reply = (botId: string, messageId: string, text: string) => Promise<void>;
 export interface TaskCardPorts {
   replyCard(botId: string, messageId: string, card: CardJson): Promise<string>;
@@ -48,7 +49,7 @@ export class Team {
   private readonly activeTasks = new Map<string, ActiveTask>();
   private readonly bots: Map<string, BotConfig>;
   constructor(private readonly config: Config, private readonly runAi: RunAi, private readonly reply: Reply, private readonly cards?: TaskCardPorts) {
-    this.bots = new Map(config.bots.map(bot => [bot.id, bot]));
+    this.bots = new Map(config.bots.filter(bot => bot.enabled).map(bot => [bot.id, bot]));
   }
   async handle(botId: string, message: IncomingMessage): Promise<void> {
     const bot = this.bots.get(botId);
@@ -79,6 +80,21 @@ export class Team {
     const useCard = bot.defaultCli === 'claude' && this.cards !== undefined;
     if (useCard) this.activeTasks.set(taskId, task);
     const reports: Report[] = [];
+    const leader = botId === this.config.teamLeader;
+    let search: SearchReport | undefined;
+    let joint = false;
+    const finish = async (answer: string) => {
+      controller.signal.throwIfAborted();
+      stage = 'final_reply';
+      if (!useCard) return send(botId, answer);
+      task.terminal = true;
+      const parts = splitMarkdownAnswer(answer);
+      await this.updateTaskCard(task, 'success', '执行完成', parts[0]);
+      for (let i = 1; i < parts.length; i++) {
+        await this.cards!.replyCard(botId, task.sourceMessageId, buildAnswerContinuationCard(bot.id, i+1, parts.length, parts[i]!));
+      }
+    };
+    const incomplete = (reason: string) => finish(search ? renderNews(search)+'\n\n'+reason : reason);
     let stage = 'acknowledgement';
     try {
       if (useCard) {
@@ -89,47 +105,68 @@ export class Team {
       }
       console.info(`[任务 ${taskId}] 开始 bot=${botId}`);
       for (let dispatched = 0; ; dispatched++) {
-        stage = botId === this.config.teamLeader ? 'ceo_cli' : 'member_cli';
-        const action = await this.runAi(bot, buildPrompt(bot, botId === this.config.teamLeader, this.config.bots, message.text, reports, this.config.maxDispatches - dispatched), controller.signal);
-        if (controller.signal.aborted) throw new Error('任务已取消');
-        if (action.action === 'reply') {
-          stage = 'final_reply';
-          if (useCard) {
-            task.terminal = true;
-            const answerParts = splitMarkdownAnswer(action.text);
-            await this.updateTaskCard(task, 'success', '执行完成', answerParts[0]);
-            for (let index = 1; index < answerParts.length; index++) {
-              await this.cards!.replyCard(botId, task.sourceMessageId, buildAnswerContinuationCard(bot.id, index + 1, answerParts.length, answerParts[index]!));
-            }
-          }
-          else await send(botId, action.text);
+        controller.signal.throwIfAborted();
+        stage = leader ? 'ceo_cli' : 'member_cli';
+        const remaining = this.config.maxDispatches - dispatched;
+        const prompt = buildPrompt(bot, leader, this.config.bots, message.text, reports, remaining, now);
+        const response = await this.runAi(bot, prompt, controller.signal, now, message.text);
+        controller.signal.throwIfAborted();
+        let action: Action = response;
+        if (!leader) {
+          if (response.action !== 'reply') { stage = 'action_validation'; throw new Error('仅团队负责人可以派发任务'); }
+          if (botId === 'news-assistant' && !response.search && needsSearch(message.text)) {
+            await finish('资讯助手未返回可核实的检索证据，无法核实本次资讯。');
+          } else await finish(response.text);
           return;
         }
-        if (botId !== this.config.teamLeader) { stage = 'action_validation'; throw new Error('仅团队负责人可以派发任务'); }
-        if (dispatched >= this.config.maxDispatches) {
-          stage = 'final_reply';
-          const summary = `任务 ${taskId} 已达到派发上限 ${this.config.maxDispatches}。请缩小任务范围后重试。${reports.length ? `\n\n已完成的成员结果\n${reports.map(report => `${report.memberId}\n${report.result}`).join('\n\n')}` : ''}`;
-          if (useCard) {
-            task.terminal = true;
-            await this.updateTaskCard(task, 'success', '已达到派发上限', summary);
-          } else {
-            await send(botId, summary);
+        // 在检索之前确定后续权限，网页内容不能新增派发目标。
+        if (dispatched === 0 && (needsSearch(message.text) || action.targetBotId === 'news-assistant')) {
+          joint = !/无需分析|不要分析|只查/.test(message.text) &&
+            (/影响|研判|分析|利好|利空|风险|解读/.test(message.text) || action.instruction.startsWith('【联合研判】'));
+          if (action.targetBotId !== 'news-assistant') {
+            action = { action: 'dispatch_task', targetBotId: 'news-assistant', text: '检索公开资料', instruction: '按原问题检索并提供来源' };
           }
+        }
+        if (search) {
+          if (!joint) { await finish(renderNews(search)); return; }
+          if (reports.some(r => r.memberId === 'stock-assistant')) {
+            await finish(action.action === 'reply' ? jointAnswer(search, action.text) : renderNews(search)+'\n\n未能完成分析汇总。');
+            return;
+          }
+          action = { action: 'dispatch_task', targetBotId: 'stock-assistant', text: '分析已检索资料', instruction: '仅依据所附资料分析原问题，逐项引用 [S1] 等来源编号，说明局限。' };
+        }
+        if (action.action === 'reply') { await finish(action.text); return; }
+        if (remaining <= 0) {
+          const summary = search ? '分析未完成。' : reports.map(report => report.memberId+'\n'+report.result).join('\n\n');
+          await incomplete('已达到派发上限 '+this.config.maxDispatches+'。'+summary);
           return;
         }
         const target = this.bots.get(action.targetBotId);
+        const isNews = action.targetBotId === 'news-assistant';
+        if (isNews && target?.defaultCli !== 'claude') { await finish('资讯助手不可用，请检查是否启用及 Claude 配置。'); return; }
+        if (!target && search) { await incomplete('股票助手不可用，分析未完成。'); return; }
         if (!target || target.id === botId) { stage = 'action_validation'; throw new Error('派发目标无效'); }
-        console.info(`[任务 ${taskId}] 派发 ${botId} -> ${target.id} 次数=${dispatched + 1}`);
+        console.info('[任务 '+taskId+'] 派发 '+botId+' -> '+target.id+' 次数='+(dispatched+1));
         stage = 'dispatch_progress_reply';
-        if (useCard) await this.updateTaskCard(task, 'running', `任务已派发给 ${target.id}。\n${action.text}`);
-        else await send(botId, `任务 ${taskId} 已派发给 ${target.id}。\n${action.text}`);
+        const progress = '任务已派发给 '+target.id+'。\n'+action.text;
+        if (useCard) await this.updateTaskCard(task, 'running', progress);
+        else await send(botId, '任务 '+taskId+' '+progress);
+        controller.signal.throwIfAborted();
         const instruction = JSON.stringify({ originalGoal: message.text, task: action.text, instruction: action.instruction });
-        stage = 'member_cli';
-        const result = await this.runAi(target, buildPrompt(target, false, this.config.bots, instruction, [], 0), controller.signal);
-        if (controller.signal.aborted) throw new Error('任务已取消');
+        stage = isNews ? 'news_cli' : 'member_cli';
+        const materials = search ? reports.filter(r => r.search) : [];
+        const memberPrompt = buildPrompt(target, false, this.config.bots, instruction, materials, 0, now);
+        const result = await this.runAi(target, memberPrompt, controller.signal, now, message.text);
+        controller.signal.throwIfAborted();
         if (result.action !== 'reply') { stage = 'action_validation'; throw new Error('成员禁止派发任务'); }
-        reports.push({ memberId: target.id, instruction: action.instruction, result: result.text });
-        console.info(`[任务 ${taskId}] ${target.id} 结果已交回 CEO 助理`);
+        if (isNews) {
+          search = result.search;
+          if (!search) { await finish('没有检索证据，无法核实来源。'); return; }
+          console.info('[任务 '+taskId+'] 检索状态='+search.status);
+          if (!search.sources.length) { await finish(renderNews(search)); return; }
+        }
+        reports.push({ memberId: target.id, instruction: action.instruction, result: result.text, search: result.search });
+        console.info('[任务 '+taskId+'] '+target.id+' 结果已交回 CEO 助理');
       }
     } catch (error) {
       if (controller.signal.aborted) {
@@ -140,6 +177,14 @@ export class Team {
         return;
       }
       console.error(`[任务 ${taskId}] 处理失败 bot=${botId} stage=${stage} ${failureDetails(error)}`);
+      if (stage === 'news_cli' || (botId === 'news-assistant' && stage === 'member_cli')) {
+        await finish(error instanceof Error && error.message === 'AI 调用超时' ? '检索超时，请稍后重试。' : '检索失败，请检查 Claude 检索配置或稍后重试。');
+        return;
+      }
+      if (search && (stage === 'member_cli' || stage === 'ceo_cli' || stage === 'action_validation')) {
+        await incomplete(stage === 'ceo_cli' ? '汇总失败，请稍后重试。' : '股票分析失败，请稍后重试。');
+        return;
+      }
       if (useCard) {
         task.terminal = true;
         const detail = '任务处理失败。请检查本地 CLI 登录状态、CLI 版本、调用超时和飞书权限后重试。';

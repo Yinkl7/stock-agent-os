@@ -4,14 +4,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { BotConfig, CliId } from '../core/config.js';
-import { actionJsonSchema, parseAction, type Action } from '../core/protocol.js';
+import { collectEvidence, isSearchCall } from './search.js';
+import { localRequest, renderNews, verifyNews } from '../core/news.js';
+import { actionJsonSchema, parseAction, type Action, type AiResult } from '../core/protocol.js';
 
 export interface Invocation { command: string; args: string[] }
-export function buildInvocation(cli: CliId, schemaPath: string): Invocation {
+export function buildInvocation(cli: CliId, schemaPath: string, botId?: string): Invocation {
+  const search = botId === 'news-assistant';
   if (cli === 'claude') return {
     command: 'claude',
-    args: ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(actionJsonSchema),
-      '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+    args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']), '--json-schema', JSON.stringify(actionJsonSchema),
+      '--tools', search ? 'WebSearch' : '', ...(search ? ['--allowedTools', 'WebSearch'] : []),
+      '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--setting-sources', '', '--settings', '{"disableAllHooks":true}',
       '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk'],
   };
@@ -36,6 +40,17 @@ export function decodeClaude(output: string): Action {
   const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
   return parseAction(envelope.structured_output);
 }
+export function decodeNews(output: string, goal: string, cutoff: number, searched: number): AiResult {
+  const lines = output.trim().split('\n');
+  const last = lines.pop()!;
+  const action = decodeClaude(last);
+  if (action.action !== 'reply') throw new Error('成员禁止派发任务');
+  const session = z.object({ session_id: z.string().min(1) }).parse(JSON.parse(last));
+  const evidence = collectEvidence(lines.map(line => JSON.parse(line)), session.session_id);
+  if (!evidence.called && localRequest(goal)) return action;
+  const search = verifyNews(action.text, evidence, cutoff, searched, goal);
+  return { ...action, text: renderNews(search), search };
+}
 export function decodeCodex(output: string): Action {
   let result: string | undefined;
   let completed = false;
@@ -52,12 +67,13 @@ export function decodeCodex(output: string): Action {
   return parseAction(JSON.parse(result));
 }
 
-export function runProcess(invocation: Invocation, input: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+export function runProcess(invocation: Invocation, input: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal, onLine?: (line: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new Error('任务已取消')); return; }
     const grouped = process.platform !== 'win32';
     const child = spawn(invocation.command, invocation.args, { cwd, env, shell: false, detached: grouped, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '';
+    let pendingLine = '';
     let stderr = '';
     let bytes = 0;
     let failure: Error | undefined;
@@ -86,6 +102,14 @@ export function runProcess(invocation: Invocation, input: string, cwd: string, e
       bytes += Buffer.byteLength(chunk);
       if (bytes > 2_000_000) { stop(new Error('AI 输出超过限制')); return; }
       output += chunk;
+      if (onLine) {
+        const lines = (pendingLine + chunk).split('\n');
+        pendingLine = lines.pop()!;
+        for (const line of lines) {
+          try { onLine(line); }
+          catch { stop(new Error('AI 返回的结果格式无效')); break; }
+        }
+      }
     });
     child.stderr.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
@@ -143,15 +167,24 @@ function classifyOutput(output: string): { category: string; subtype: string; de
 
 export function createRunner(timeoutMs: number, credentialNames: string[], signal?: AbortSignal, invocationFactory: typeof buildInvocation = buildInvocation) {
   const env = childEnvironment(process.env, credentialNames);
-  return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal): Promise<Action> => {
+  return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal, receivedAt = Date.now(), goal = prompt): Promise<AiResult> => {
     const directory = await mkdtemp(join(tmpdir(), 'stock-agent-'));
     try {
       const schemaPath = join(directory, 'action.schema.json');
       await writeFile(schemaPath, JSON.stringify(actionJsonSchema), { mode: 0o600 });
       const combinedSignal = signal && taskSignal ? AbortSignal.any([signal, taskSignal])
         : taskSignal ?? signal;
-      const output = await runProcess(invocationFactory(bot.defaultCli, schemaPath), prompt, bot.workspace, env, timeoutMs, combinedSignal);
-      try { return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output); }
+      const news = bot.enabled && bot.defaultCli === 'claude' && bot.id === 'news-assistant';
+      let searchedAt: number | undefined;
+      const observe = (line: string) => {
+        if (searchedAt === undefined && line.trim() && isSearchCall(line)) searchedAt = Date.now();
+      };
+      const invocation = invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
+      const output = await runProcess(invocation, prompt, bot.workspace, env, timeoutMs, combinedSignal, news ? observe : undefined);
+      try {
+        if (news) return decodeNews(output, goal, receivedAt, searchedAt ?? Date.now());
+        return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
+      }
       catch { throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本'); }
     } finally { await rm(directory, { recursive: true, force: true }); }
   };
