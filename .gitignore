@@ -9,3 +9,4 @@ dist/
 workspaces/
 /tests/
 /docs/
+/.scratch/
