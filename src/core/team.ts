@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import type { Config, BotConfig } from './config.js';
 import { jointAnswer, needsSearch, renderNews, type SearchReport } from './news.js';
 import { buildPrompt, type Action, type AiResult, type Report } from './protocol.js';
 import type { IncomingMessage } from '../im/messages.js';
 import { buildAnswerContinuationCard, buildTaskCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse } from '../im/feishu.js';
+import { resolveStockTargets, StockListStore } from './stocks.js';
 
 function failureDetails(error: unknown): string {
   if (!(error instanceof Error)) return 'failure_code=unknown';
@@ -48,8 +50,10 @@ export class Team {
   private active = 0;
   private readonly activeTasks = new Map<string, ActiveTask>();
   private readonly bots: Map<string, BotConfig>;
+  private readonly stocks: StockListStore;
   constructor(private readonly config: Config, private readonly runAi: RunAi, private readonly reply: Reply, private readonly cards?: TaskCardPorts) {
     this.bots = new Map(config.bots.filter(bot => bot.enabled).map(bot => [bot.id, bot]));
+    this.stocks = new StockListStore(config.stockListPath ?? resolve('config/stocks/owner.json'));
   }
   async handle(botId: string, message: IncomingMessage): Promise<void> {
     const bot = this.bots.get(botId);
@@ -62,6 +66,18 @@ export class Team {
     if (this.seen.size > 10000) this.seen.delete(this.seen.keys().next().value!);
     if (!message.text) { await this.reply(botId, message.messageId, '请在 @ 后输入你的问题或任务。'); return; }
     if (message.text.length > 12000) { await this.reply(botId, message.messageId, '问题过长，请控制在 12000 个字符以内。'); return; }
+    if (botId === 'news-assistant' && message.text.startsWith('/股票')) {
+      await this.handleStockCommand(message);
+      return;
+    }
+    if (botId === 'news-assistant' && /公告/.test(message.text) && this.config.ownerOpenId) {
+      if (message.senderOpenId !== this.config.ownerOpenId) {
+        await this.reply(botId, message.messageId, '你的 Open ID 尚未配置为股票负责人，无法查询个人股票清单。');
+        return;
+      }
+      await this.handleStockAnnouncements(bot, message);
+      return;
+    }
     if (this.active >= 4) { await this.reply(botId, message.messageId, '当前已有 4 个任务正在执行，请稍后重新发送。'); return; }
     this.active++;
     const taskId = randomUUID().slice(0, 8);
@@ -197,6 +213,79 @@ export class Team {
       this.activeTasks.delete(taskId);
       this.active--;
       console.info(`[任务 ${taskId}] 结束 bot=${botId}`);
+    }
+  }
+
+  private async handleStockCommand(message: IncomingMessage): Promise<void> {
+    const respond = (text: string) => this.reply('news-assistant', message.messageId, text);
+    if (!this.config.ownerOpenId) { await respond('负责人尚未配置 OWNER_OPEN_ID。'); return; }
+    if (message.senderOpenId !== this.config.ownerOpenId) { await respond('你的 Open ID 尚未配置为股票负责人，无法访问个人清单。'); return; }
+    const command = message.text.trim();
+    try {
+      if (command === '/股票列表') {
+        const stocks = await this.stocks.list();
+        await respond(stocks.length
+          ? `当前股票清单共 ${stocks.length} 只\n${stocks.map(stock => `- ${stock.code} ${stock.name}`).join('\n')}`
+          : '股票清单为空，可用 /股票添加 <代码> <名称> 添加股票。');
+        return;
+      }
+      const add = /^\/股票添加\s+(\S+)\s+([\s\S]+)$/.exec(command);
+      if (add) {
+        const code = add[1]!.trim();
+        const name = add[2]!.trim();
+        if (!code || !name) { await respond('命令用法：/股票添加 <代码> <名称>'); return; }
+        const result = await this.stocks.add({ code, name });
+        await respond(result === 'added' ? `已添加 ${code} ${name}。` : `股票 ${code} 已在清单中，未重复添加。`);
+        return;
+      }
+      const remove = /^\/股票删除\s+(\S+)$/.exec(command);
+      if (remove) {
+        const code = remove[1]!.trim();
+        const result = await this.stocks.remove(code);
+        await respond(result === 'removed' ? `已删除 ${code}。` : `清单中没有 ${code}，未修改。`);
+        return;
+      }
+      await respond('命令用法：/股票列表、/股票添加 <代码> <名称>、/股票删除 <代码>');
+    } catch {
+      await respond('股票清单读取或保存失败，请检查清单文件。');
+    }
+  }
+
+  private async handleStockAnnouncements(bot: BotConfig, message: IncomingMessage): Promise<void> {
+    const respond = (text: string) => this.reply('news-assistant', message.messageId, text);
+    try {
+      const stocks = await this.stocks.list();
+      const targets = resolveStockTargets(message.text, stocks) ?? stocks;
+      if (!targets.length) {
+        await respond('股票清单为空，可用 /股票添加 <代码> <名称> 添加股票后再查询公告。');
+        return;
+      }
+      const now = Date.now();
+      const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+      const explicitDate = message.text.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+      const emptyDateLabel = explicitDate ?? (/昨天|昨日/.test(message.text) ? '昨天' : '今天');
+      const blocks: string[] = [];
+      for (const target of targets) {
+        const stockLabel = target.code ? `${target.code} ${target.name}` : target.name;
+        const dateInstruction = /\d{4}-\d{2}-\d{2}|今天|今日|昨天|昨日/.test(message.text)
+          ? '' : ` 默认查询北京时间今天（${today}）。`;
+        const goal = `${message.text}\n查询股票：${stockLabel}。${dateInstruction}`;
+        const prompt = buildPrompt(bot, false, this.config.bots, goal, [], 0, now);
+        try {
+          const result = await this.runAi(bot, prompt, undefined, now, goal);
+          const report = result.search;
+          const rendered = report?.status === 'empty' && report.sources.length === 0 && report.supplement.length === 0
+            ? `公开检索结果中暂未发现${emptyDateLabel}发布的公告。`
+            : report ? renderNews(report) : '本次未返回可核实的公告检索结果。';
+          blocks.push(`## ${stockLabel}\n${rendered}`);
+        } catch (error) {
+          const detail = error instanceof Error && error.message === 'AI 调用超时' ? '查询超时。' : '查询失败。';
+          blocks.push(`## ${stockLabel}\n${detail}`);
+        }
+      }
+      await respond(blocks.join('\n\n'));
+    } catch {
+      await respond('股票清单读取失败，请检查清单文件。');
     }
   }
 

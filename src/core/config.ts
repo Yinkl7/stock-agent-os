@@ -22,7 +22,11 @@ const configSchema = z.strictObject({
 });
 export type CliId = 'claude' | 'codex';
 export type BotConfig = z.infer<typeof botSchema> & { appId: string; appSecret: string };
-export type Config = Omit<z.infer<typeof configSchema>, 'bots'> & { bots: BotConfig[] };
+export type Config = Omit<z.infer<typeof configSchema>, 'bots'> & {
+  bots: BotConfig[];
+  ownerOpenId?: string;
+  stockListPath?: string;
+};
 
 export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirectory = process.cwd()): Config {
   const parsed = configSchema.parse(input);
@@ -46,7 +50,12 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     bots.push({ ...bot, appId, appSecret, workspace: resolve(baseDirectory, bot.workspace) });
   }
   if (!bots.some(bot => bot.id === parsed.teamLeader)) throw new Error('teamLeader 必须指向已启用的机器人');
-  return { ...parsed, bots };
+  return {
+    ...parsed,
+    bots,
+    ownerOpenId: env.OWNER_OPEN_ID?.trim() || undefined,
+    stockListPath: resolve(baseDirectory, 'config/stocks/owner.json'),
+  };
 }
 
 export async function loadConfig(env: NodeJS.ProcessEnv, baseDirectory: string): Promise<Config> {
