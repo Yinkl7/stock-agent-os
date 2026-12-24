@@ -6,14 +6,20 @@ import type { CardJson } from './card.js';
 
 export interface BotIdentity { openId: string; name: string }
 export type OnMessage = (message: IncomingMessage) => Promise<void>;
+export type ReceiveIdType = 'chat_id' | 'open_id';
 export interface CardAction { operatorOpenId: string; messageId: string; value: Record<string, unknown> }
-export interface CardActionResponse { toast?: { type: 'success' | 'info' | 'warning' | 'error'; content: string } }
+export interface CardActionResponse {
+  toast?: { type: 'success' | 'info' | 'warning' | 'error'; content: string };
+  card?: { type: 'raw'; data: CardJson };
+}
 export type OnCardAction = (action: CardAction) => Promise<CardActionResponse | undefined>;
 export interface FeishuBot {
   readonly identity: BotIdentity;
   reply(messageId: string, text: string): Promise<void>;
   replyCard(messageId: string, card: CardJson): Promise<string>;
   updateCard(messageId: string, card: CardJson): Promise<void>;
+  sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<void>;
+  sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<string>;
   close(): void;
 }
 export interface FeishuPorts {
@@ -21,6 +27,8 @@ export interface FeishuPorts {
   reply(messageId: string, text: string): Promise<unknown>;
   replyCard(messageId: string, card: CardJson): Promise<unknown>;
   updateCard(messageId: string, card: CardJson): Promise<unknown>;
+  sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<unknown>;
+  sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<unknown>;
   start(handler: (event: unknown) => void, onCardAction?: (event: unknown) => CardActionResponse | undefined | Promise<CardActionResponse | undefined>): Promise<void>;
   close(): void;
 }
@@ -31,13 +39,16 @@ const cardUpdateSchema = z.object({ code: z.literal(0) });
 function parseCardAction(event: unknown): CardAction | undefined {
   const parsed = z.object({
     operator: z.object({ open_id: z.string().min(1) }),
-    context: z.object({ open_message_id: z.string().min(1) }),
+    context: z.object({ open_message_id: z.string().min(1).optional() }).optional(),
+    open_message_id: z.string().min(1).optional(),
     action: z.object({ value: z.record(z.string(), z.unknown()) }),
   }).safeParse(event);
   if (!parsed.success) return;
+  const messageId = parsed.data.context?.open_message_id ?? parsed.data.open_message_id;
+  if (!messageId) return;
   return {
     operatorOpenId: parsed.data.operator.open_id,
-    messageId: parsed.data.context.open_message_id,
+    messageId,
     value: parsed.data.action.value,
   };
 }
@@ -105,6 +116,20 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage, on
         try { cardUpdateSchema.parse(await ports.updateCard(messageId, card)); }
         catch { throw new Error('飞书卡片更新失败，请检查机器人权限'); }
       },
+      ...(ports.sendText ? {
+        async sendText(receiveIdType, receiveId, text) {
+          for (const chunk of splitText(text)) {
+            try { replySchema.parse(await ports.sendText!(receiveIdType, receiveId, chunk)); }
+            catch { throw new Error('飞书主动消息发送失败，请检查机器人是否在群内或可用范围以及发送消息权限'); }
+          }
+        },
+      } : {}),
+      ...(ports.sendCard ? {
+        async sendCard(receiveIdType, receiveId, card) {
+          try { return replySchema.parse(await ports.sendCard!(receiveIdType, receiveId, card)).data.message_id; }
+          catch { throw new Error('飞书主动卡片发送失败，请检查机器人权限和可用范围'); }
+        },
+      } : {}),
       close: () => ports.close(),
     };
   } catch (error) {
@@ -130,6 +155,14 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
     reply: (messageId, text) => client.im.message.reply({ path: { message_id: messageId }, data: { content: JSON.stringify({ text }), msg_type: 'text' } }),
     replyCard: (messageId, card) => client.im.message.reply({ path: { message_id: messageId }, data: { content: JSON.stringify(card), msg_type: 'interactive' } }),
     updateCard: (messageId, card) => client.im.message.patch({ path: { message_id: messageId }, data: { content: JSON.stringify(card) } }),
+    sendText: (receiveIdType, receiveId, text) => client.im.message.create({
+      params: { receive_id_type: receiveIdType },
+      data: { receive_id: receiveId, msg_type: 'text', content: JSON.stringify({ text }) },
+    }),
+    sendCard: (receiveIdType, receiveId, card) => client.im.message.create({
+      params: { receive_id_type: receiveIdType },
+      data: { receive_id: receiveId, msg_type: 'interactive', content: JSON.stringify(card) },
+    }),
     start: (handler, cardActionHandler) => new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('飞书长连接启动超时')), 30000);
       const finish = (error?: Error) => {

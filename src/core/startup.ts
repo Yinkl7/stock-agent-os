@@ -8,6 +8,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
   let accepting = false;
   const close = () => {
     accepting = false;
+    team.stopScheduler();
     for (const bot of bots.values()) bot.close();
     bots.clear();
   };
@@ -26,6 +27,16 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       if (!bot) throw new Error('机器人尚未就绪');
       await bot.updateCard(cardMessageId, card);
     },
+    async sendText(botId, receiveIdType, receiveId, text) {
+      const bot = bots.get(botId);
+      if (!bot?.sendText) throw new Error('机器人尚未就绪或不支持主动消息');
+      await bot.sendText(receiveIdType, receiveId, text);
+    },
+    async sendCard(botId, receiveIdType, receiveId, card) {
+      const bot = bots.get(botId);
+      if (!bot?.sendCard) throw new Error('机器人尚未就绪或不支持主动卡片');
+      return bot.sendCard(receiveIdType, receiveId, card);
+    },
   });
   let startingId = '';
   try {
@@ -39,6 +50,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       console.info(`[飞书] bot=${bot.id} 名称=${connection.identity.name} 已连接`);
     }
     accepting = true;
+    await team.startScheduler();
     return { close };
   } catch {
     close();

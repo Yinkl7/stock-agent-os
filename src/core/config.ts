@@ -28,6 +28,7 @@ export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementCo
   bots: BotConfig[];
   ownerOpenId?: string;
   stockListPath?: string;
+  schedulePath?: string;
 };
 
 export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirectory = process.cwd()): Config {
@@ -57,6 +58,7 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     bots,
     ownerOpenId: env.OWNER_OPEN_ID?.trim() || undefined,
     stockListPath: resolve(baseDirectory, 'config/stocks/owner.json'),
+    schedulePath: resolve(baseDirectory, 'config/schedules/owner.json'),
   };
 }
 

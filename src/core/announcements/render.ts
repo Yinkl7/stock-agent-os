@@ -26,6 +26,7 @@ function failureReason(error: unknown): string {
 
 export function candidateFailure(result: AkResult): string {
   if (result.reason === 'timeout') return '查询超时';
+  if (result.reason === 'network') return '无法连接本机 AKTools 服务，请检查是否已启动';
   if (result.reason === 'http') {
     const status = result.httpStatus;
     const message = status === 429 ? '接口限流' : '上游服务异常';

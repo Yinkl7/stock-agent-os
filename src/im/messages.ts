@@ -3,21 +3,21 @@ const incomingSchema = z.object({
   sender: z.object({ sender_type: z.literal('user'), sender_id: z.object({ open_id: z.string().optional() }).optional() }),
   message: z.object({
     message_id: z.string().min(1), chat_id: z.string().min(1),
-    chat_type: z.literal('group'), message_type: z.enum(['text', 'post']), content: z.string(),
-    mentions: z.array(z.object({ key: z.string().min(1), id: z.object({ open_id: z.string().min(1) }) })),
+    chat_type: z.enum(['group', 'p2p']), message_type: z.enum(['text', 'post']), content: z.string(),
+    mentions: z.array(z.object({ key: z.string().min(1), id: z.object({ open_id: z.string().min(1) }) })).optional(),
   }),
 });
 const textContentSchema = z.object({ text: z.string() });
 const postContentSchema = z.object({
   content: z.array(z.array(z.object({ tag: z.string(), text: z.string().optional() }))),
 });
-export interface IncomingMessage { messageId: string; chatId: string; text: string; senderOpenId: string }
+export interface IncomingMessage { messageId: string; chatId: string; chatType?: 'group' | 'p2p'; text: string; senderOpenId: string }
 export function parseIncoming(event: unknown, botOpenId: string): IncomingMessage | undefined {
   const parsed = incomingSchema.safeParse(event);
   if (!parsed.success) return;
   const message = parsed.data.message;
-  const mentions = message.mentions.filter(mention => mention.id.open_id === botOpenId);
-  if (mentions.length === 0) return;
+  const mentions = (message.mentions ?? []).filter(mention => mention.id.open_id === botOpenId);
+  if (message.chat_type === 'group' && mentions.length === 0) return;
   try {
     const content: unknown = JSON.parse(message.content);
     const text = message.message_type === 'text'
@@ -36,7 +36,13 @@ export function parseIncoming(event: unknown, botOpenId: string): IncomingMessag
       const escaped = mention.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       question = question.replace(new RegExp(`${escaped}(?![a-zA-Z0-9_])`, 'g'), '');
     }
-    return { messageId: message.message_id, chatId: message.chat_id, text: question.trim(), senderOpenId: parsed.data.sender.sender_id?.open_id ?? '' };
+    return {
+      messageId: message.message_id,
+      chatId: message.chat_id,
+      chatType: message.chat_type,
+      text: question.trim(),
+      senderOpenId: parsed.data.sender.sender_id?.open_id ?? '',
+    };
   } catch { return; }
 }
 export function splitText(text: string): string[] {
