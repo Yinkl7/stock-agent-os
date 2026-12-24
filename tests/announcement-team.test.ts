@@ -34,7 +34,7 @@ function textPdf(text: string): Uint8Array {
   const objects = [
     '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
     '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
-    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 2400 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj',
     `4 0 obj << /Length ${content.length} >> stream\n${content}\nendstream endobj`,
     ...(chinese ? [
       '5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /UniGB-UCS2-H /DescendantFonts [6 0 R] >> endobj',
@@ -369,7 +369,7 @@ test('notice reader rejects a redirect outside the official host allowlist', asy
 test('notice query extracts text from the official PDF attachment before asking Claude to summarize', async () => {
   const previousFetch = globalThis.fetch;
   const calls: string[] = [];
-  const pdf = textPdf('The board approved the annual operating plan and disclosed the vote result.');
+  const pdf = textPdf('证券代码：600519 The board approved the annual operating plan and disclosed the vote result.');
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     calls.push(url.href);
@@ -419,10 +419,10 @@ test('notice query extracts text from the official PDF attachment before asking 
   assert.match(replies[0] ?? '', /The board approved the annual operating plan/);
 });
 
-const officialText = '贵州茅台董事会审议通过年度经营计划，公告披露了会议日期、表决事项和后续安排。';
+const officialText = '贵州茅台董事会决议公告 贵州茅台董事会审议通过年度经营计划，公告披露了会议日期、表决事项和后续安排。';
 
 test('PDF extraction also works when launched from a module-mode Node command', async () => {
-  const pdf = Buffer.from(textPdf('The board approved the annual plan and disclosed the vote result.')).toString('base64');
+  const pdf = Buffer.from(textPdf('股票代码：600519 The board approved the annual plan and disclosed the vote result.')).toString('base64');
   const program = `
     import {pdfArticle} from './src/core/announcements/pdf.ts';
     const article = await pdfArticle('600519', '贵州茅台', '公告', '2026-12-12',
@@ -513,7 +513,7 @@ test('CNInfo without a PDF falls through to the exchange PDF for the summary', a
 
 test('600519: match the issuer-prefixed title and read the attachment instead of CNInfo template text', async t => {
   const title = '贵州茅台2026年中期权益分派实施公告';
-  const pdf = textPdf('The company disclosed the dividend payment schedule and record date.');
+  const pdf = textPdf('贵州茅台酒股份有限公司 2026年中期权益分派实施公告 The company disclosed the dividend payment schedule and record date.');
   t.mock.method(globalThis, 'fetch', async (input: URL, init?: RequestInit) => {
     if (input.pathname.endsWith('/topSearch/query')) return response([{ code: '600519', orgId: 'gssh0600519' }]);
     if (input.pathname.endsWith('/hisAnnouncement/query')) {
@@ -538,7 +538,7 @@ test('600519: match the issuer-prefixed title and read the attachment instead of
 test('notice query uses the listed exchange when CNInfo has no unique match', async () => {
   const previousFetch = globalThis.fetch;
   const requested: string[] = [];
-  const pdf = textPdf('The bank disclosed its investor meeting record and answered questions about operations.');
+  const pdf = textPdf('证券代码：000001 The bank disclosed its investor meeting record and answered questions about operations.');
   const szseCandidate: AkResult = {
     ...candidate, target: '000001', code: '000001', name: '平安银行', rows: [{
       代码: '000001', 名称: '平安银行', 公告标题: '平安银行投资者活动记录表', 公告类型: '投资者关系',
@@ -585,7 +585,7 @@ test('notice query uses the listed exchange when CNInfo has no unique match', as
 test('Shanghai notice query checks the exchange announcement listing after CNInfo misses', async () => {
   const previousFetch = globalThis.fetch;
   const requested: string[] = [];
-  const pdf = textPdf('The company announced a dividend plan and its implementation schedule.');
+  const pdf = textPdf('证券代码：600519 The company announced a dividend plan and its implementation schedule.');
   globalThis.fetch = async input => {
     const url = new URL(String(input));
     requested.push(url.href);
@@ -684,7 +684,7 @@ test('stock-list announcement query reads and summarizes each listed stock', asy
     }
     if (url.hostname === 'static.cninfo.com.cn') {
       const item = listings.find(row => url.pathname.endsWith('/' + row.code + '.PDF'))!;
-      return new Response(Buffer.from(textPdf(item.body)));
+      return new Response(Buffer.from(textPdf(item.title + ' ' + item.body)));
     }
     return new Response('unexpected URL', { status: 404 });
   };
@@ -866,8 +866,10 @@ const youa = {
   公告标题: '关于同意友阿股份重大资产重组注册的批复',
   网址: 'https://data.eastmoney.com/notices/detail/002277/AN202612231833040773.html',
 };
-const youaBody = '中国证券监督管理委员会关于同意湖南友谊阿波罗商业股份有限公司发行股份购买资产并募集配套资金注册的批复';
+const approvalHeader = '中国证券监督管理委员会 证监许可〔2026〕3711号 关于同意湖南友谊阿波罗商业股份有限公司发行股份购买资产并募集配套资金注册的批复';
+const youaBody = approvalHeader + ' 经审核，同意你公司发行股份购买资产的注册申请。';
 const eastDetail = {
+  notice_content: approvalHeader + ' 详情接口的文字不能用于生成摘要。',
   art_code: 'AN202612231833040773', security: [{ short_name: '友阿股份', stock: '002277' }],
   notice_date: '2026-12-23 00:00:00', notice_title: youa.公告标题, attach_type: '0',
   attach_url_web: 'https://pdf.dfcfw.com/pdf/H2_AN202612231833040773_1.pdf?1798041887000.pdf',
@@ -884,7 +886,7 @@ test('SZSE title matching preserves numeric meaning while allowing full-width fo
     }] });
     if (url.hostname === 'disc.static.szse.cn') {
       downloads++;
-      return new Response(Buffer.from(textPdf('本次增持占公司总股本的百分之一点五，相关股份已经完成登记。')));
+      return new Response(Buffer.from(textPdf('证券代码：002277 本次增持占公司总股本的百分之一点五，相关股份已经完成登记。')));
     }
     throw new Error('unavailable');
   });
@@ -900,6 +902,17 @@ test('SZSE title matching preserves numeric meaning while allowing full-width fo
 const longTitle = '关于公司发行股份购买资产并募集配套资金获得批准的公告';
 for (const [scenario, title, body] of [
   ['another issuer', longTitle, '证券代码：600519 证券简称：贵州茅台 贵州茅台酒股份有限公司中期权益分派实施公告'],
+  ['generic title only', '年度报告', '其他公司年度报告 公司已完成本年度经营目标并按要求披露财务数据。'],
+  ['generic title with year', '2026年年度报告摘要', '其他公司2026年年度报告摘要 公司已完成本年度经营目标并按要求披露财务数据。'],
+  ['wrong issuer with same generic title', '友阿股份董事会决议公告', '贵州茅台董事会决议公告 董事会决定按计划办理全部登记手续。'],
+  ['wrong issuer with same long title suffix', '友阿股份2026年中期权益分派实施公告',
+    '贵州茅台酒股份有限公司2026年中期权益分派实施公告 本公司董事会决定按计划实施中期分红。'],
+  ['matching title only quoted in prose', longTitle, '另一家公司披露了经营计划。请另行查阅' + longTitle + ' 详细说明参见关联交易文件及附件。'],
+  ['different report edition', '3-1独立财务顾问报告(注册稿)(湖南友谊阿波罗商业股份有限公司)',
+    '关于湖南友谊阿波罗商业股份有限公司独立财务顾问报告（草案） 经调查，现将本次收购项目的核查情况列示如下。'],
+  ['conflicting short name', longTitle, '证券简称：贵州茅台 ' + longTitle + ' 本次收购已获得有关部门的正式批准。'],
+  ['unrelated heading with matching code', '董事会决议公告', '证券代码：002277 关于持股变动的公告 持股变动已完成登记并通报全体股东。'],
+  ['different resolution with matching code', '董事会决议公告', '证券代码：002277 股东大会决议公告 本次会议通过了公告所列全部议案。'],
   ['code after name', longTitle, '证券简称：贵州茅台 证券代码：600519 关于中期权益分派的公告 本公司拟实施中期分红方案。'],
   ['masthead alone', longTitle, '证券代码：002277 证券简称：友阿股份 公告编号：2026-031'],
   ['different numeric heading', '关于增持1.5%股份的公告', '证券代码：002277 关于增持15%股份的公告 本次增持已完成股份登记手续。'],
@@ -916,14 +929,69 @@ for (const [scenario, title, body] of [
         title: '友阿股份：' + title, publishTime: row.公告日期,
         secCode: [row.代码], secName: [row.名称], attachPath: '/disc/test.PDF',
       }] });
-      if (url.hostname === 'disc.static.szse.cn') return new Response(Buffer.from(textPdf(body)));
+      if (url.hostname === 'disc.static.szse.cn') return new Response(Buffer.from(textPdf('证券代码：002277 公司已取得注册批复，相关股份将按计划完成登记。')));
       if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: { ...eastDetail, notice_title: title } });
-      if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf('证券代码：002277 公司已取得注册批复，相关股份将按计划完成登记。')));
+      if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf(body)));
       throw new Error('unavailable');
     });
     const article = await new AnnouncementReader().read(row, row.代码);
-    assert.equal(article.source, 'eastmoney');
+    assert.equal(article.url, 'https://disc.static.szse.cn/disc/test.PDF');
     assert.match(article.body, /已取得注册批复/);
+  });
+}
+
+for (const [title, header] of [
+  [longTitle, longTitle],
+  ['3-1独立财务顾问报告(注册稿)(湖南友谊阿波罗商业股份有限公司)',
+    '西部证券股份有限公司 关于 湖南友谊阿波罗商业股份有限公司 发行股份购买资产之 独立财务顾问报告（注册稿）'],
+] as const) {
+  test('a distinctive heading identifies a PDF without a stock code: ' + title, async t => {
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      if (url.hostname === 'www.szse.cn') return response({ data: [{
+        title, publishTime: youa.公告日期, secCode: [youa.代码], secName: [youa.名称], attachPath: '/disc/test.PDF',
+      }] });
+      if (url.hostname === 'disc.static.szse.cn') return new Response(Buffer.from(textPdf(header + ' 公司已取得注册批复，相关股份将按计划完成登记。')));
+      throw new Error('unavailable');
+    });
+    const article = await new AnnouncementReader().read({ ...youa, 公告标题: title }, youa.代码);
+    assert.match(article.body, /已取得注册批复/);
+  });
+}
+
+test('PDF without matching issuer or title evidence is rejected even when it contains prose', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    if (url.pathname.endsWith('/topSearch/query')) return response([{ code: '600519', orgId: 'org' }]);
+    if (url.pathname.endsWith('/hisAnnouncement/query')) return response({ announcements: [{
+      secCode: '600519', secName: '贵州茅台', orgId: 'org', announcementId: '123',
+      announcementTitle: candidate.rows[0]!.公告标题, announcementTime: Date.parse('2026-12-12T00:00:00+08:00'),
+      adjunctUrl: 'finalpage/fixture.PDF', adjunctType: 'PDF',
+    }] });
+    if (url.hostname === 'static.cninfo.com.cn') {
+      return new Response(Buffer.from(textPdf('This unrelated company disclosed a different business transaction and financial plan.')));
+    }
+    throw new Error('unavailable');
+  });
+  let summaries = 0;
+  const output = await answerAnnouncements({ kind: 'notices', targets: ['600519'] },
+    { async query() { return [candidate]; } }, new AnnouncementReader(), async () => { summaries++; return '错误摘要'; });
+  assert.equal(summaries, 0);
+  assert.match(output, /未核实/);
+  assert.doesNotMatch(output, /查看官方原文/);
+});
+
+for (const [reason, body] of [
+  ['different issuer', youaBody.replace('湖南友谊阿波罗', '其他')],
+  ['different approval number', youaBody.replace('3711', '3712')],
+  ['heading without prose', approvalHeader],
+  ['heading and addressee only', approvalHeader + ' 湖南友谊阿波罗商业股份有限公司：'],
+] as const) {
+  test('regulatory reprint rejects ' + reason, async t => {
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: eastDetail });
+      if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf(body)));
+      throw new Error('unavailable');
+    });
+    await assert.rejects(new AnnouncementReader().read(youa, '002277'), /reprint_unreadable/);
   });
 }
 
@@ -934,7 +1002,7 @@ test('CNInfo timeout falls through to an exchange PDF with UniGB Chinese text', 
       title: youa.公告标题, publishTime: '2026-12-23 16:00:00', secCode: ['000001', '002277'], secName: ['平安银行', '友阿股份'],
       attachPath: '/disc/fixture.pdf',
     }] });
-    if (url.hostname === 'disc.static.szse.cn') return new Response(Buffer.from(textPdf(youaBody)));
+    if (url.hostname === 'disc.static.szse.cn') return new Response(Buffer.from(textPdf('证券代码：002277 ' + youaBody)));
     throw new Error('unexpected request');
   });
   const article = await new AnnouncementReader().read(youa, '002277');
@@ -975,19 +1043,26 @@ test('SZSE does not read a PDF when the matched code has no unambiguous name', a
   assert.equal(downloads, 0);
 });
 
-test('CNInfo broken attachment and exchange miss use the exact Eastmoney PDF, visibly marked as a reprint', async t => {
+const youaListing = {
+  secCode: '002277', secName: '友阿股份', orgId: 'org', announcementId: '123',
+  announcementTitle: youa.公告标题, announcementTime: Date.parse('2026-12-23T00:00:00+08:00'),
+  adjunctUrl: 'finalpage/2026-12-23/123.PDF', adjunctType: 'PDF',
+};
+const youaClient = {
+  async query() { return [{ ...candidate, code: '002277', target: '002277', name: '友阿股份', rows: [youa] }]; },
+};
+
+test('Eastmoney summaries do not display an unverified source link', async t => {
   const calls: URL[] = [];
+  let release!: () => void;
+  const lookup = new Promise<void>(resolve => { release = resolve; });
   t.mock.method(globalThis, 'fetch', async (url: URL) => {
     calls.push(url);
     if (url.pathname.endsWith('/topSearch/query')) return response([{ code: '002277', orgId: 'org' }]);
-    if (url.pathname.endsWith('/hisAnnouncement/query')) return response({ announcements: [{
-      secCode: '002277', secName: '友阿股份', orgId: 'org', announcementId: '123',
-      announcementTitle: youa.公告标题, announcementTime: Date.parse('2026-12-23T00:00:00+08:00'),
-      adjunctUrl: 'finalpage/fixture.PDF', adjunctType: 'PDF',
-    }] });
-    if (url.pathname.endsWith('/detail')) return response('<body></body>', 'text/html');
-    if (url.hostname === 'static.cninfo.com.cn') return new Response(null, { status: 502 });
-    if (url.hostname === 'www.szse.cn') return response({ data: [] });
+    if (url.pathname.endsWith('/hisAnnouncement/query')) {
+      await lookup;
+      return response({ announcements: [youaListing] });
+    }
     if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: eastDetail });
     if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf(youaBody)));
     throw new Error('unexpected request');
@@ -996,27 +1071,93 @@ test('CNInfo broken attachment and exchange miss use the exact Eastmoney PDF, vi
   const prompts: string[] = [], replies: string[] = [];
   const team = new Team(config, async (_bot, prompt) => {
     prompts.push(prompt);
+    release();
     return { action: 'reply', text: JSON.stringify({ summary: '摘要：已取得批复' }), targetBotId: '', instruction: '' };
-  }, async (_bot, _message, text) => { replies.push(text); }, undefined, {
-    async query() { return [{ ...candidate, code: '002277', target: '002277', name: '友阿股份', rows: [youa] }]; },
-  });
-  await team.handle('news-assistant', { ...noticeMessage, text: '查002277最近公告' });
-  assert.deepEqual(calls.slice(-4).map(u => u.hostname), [
-    'static.cninfo.com.cn', 'www.szse.cn', 'np-cnotice-wap.eastmoney.com', 'pdf.dfcfw.com',
-  ]);
-  assert.equal(calls.at(-2)?.pathname, '/api/content/ann/rich');
-  assert.equal(calls.at(-2)?.searchParams.get('art_code'), eastDetail.art_code);
+  }, async (_bot, _message, text) => { replies.push(text); }, undefined, youaClient);
+  const result = team.handle('news-assistant', { ...noticeMessage, text: '查002277最近公告' });
+  await new Promise(resolve => setImmediate(resolve));
+  const startedTogether = calls.some(u => u.hostname === 'www.cninfo.com.cn') && calls.some(u => u.hostname === 'np-cnotice-wap.eastmoney.com');
+  if (!startedTogether) release();
+  await result;
+  assert.ok(calls.some(u => u.hostname === 'np-cnotice-wap.eastmoney.com'));
+  assert.ok(!calls.some(u => u.hostname === 'static.cninfo.com.cn' || u.hostname === 'www.szse.cn'));
+  assert.equal(calls.find(u => u.pathname === '/api/content/ann/rich')?.searchParams.get('art_code'), eastDetail.art_code);
+  assert.ok(prompts[0]?.includes(eastDetail.attach_url_web));
   assert.match(prompts[0]!, /中国证券监督管理委员会/);
+  assert.match(prompts[0]!, /经审核/);
+  assert.doesNotMatch(prompts[0]!, /详情接口的文字/);
   assert.doesNotMatch(prompts[0]!, /官方原文/);
   assert.match(replies[0]!, /摘要：已取得批复/);
   assert.doesNotMatch(replies[0]!, /"summary"/);
   assert.match(replies[0]!, /东方财富转载/);
-  assert.ok(replies[0]?.includes(eastDetail.attach_url_web));
-  assert.doesNotMatch(replies[0]!, /官方原文/);
+  assert.match(replies[0]!, /正文来源：东方财富转载/);
+  assert.doesNotMatch(replies[0]!, /https?:\/\//);
+});
+
+test('missing, ambiguous or unsafe CNInfo matches do not expose PDF links', async t => {
+  let announcements: (typeof youaListing)[] = [];
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    if (url.pathname.endsWith('/topSearch/query')) return response([{ code: '002277', orgId: 'org' }]);
+    if (url.pathname.endsWith('/hisAnnouncement/query')) return response({ announcements });
+    if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: eastDetail });
+    if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf(youaBody)));
+    requests.push(url.href);
+    throw new Error('unexpected request');
+  });
+  for (announcements of [[], [youaListing, { ...youaListing, announcementId: '456' }],
+    [{ ...youaListing, announcementTime: youaListing.announcementTime + 86400000 }],
+    [{ ...youaListing, announcementTitle: '关于收到批复的公告' }],
+    [{ ...youaListing, adjunctUrl: 'http://static.cninfo.com.cn/finalpage/123.PDF' }],
+    [{ ...youaListing, adjunctUrl: 'finalpage/123.html' }]]) {
+    const result = await answerAnnouncements({ kind: 'notices', targets: ['002277'] }, youaClient,
+      new AnnouncementReader(), async () => '摘要：已取得批复');
+    assert.match(result, /摘要：已取得批复/);
+    assert.match(result, /正文来源：东方财富转载/);
+    assert.doesNotMatch(result, /https?:\/\//);
+    assert.doesNotMatch(result, /cninfo|\.html/);
+  }
+  assert.deepEqual(requests, []);
+});
+
+test('a stalled CNInfo lookup is cancelled without losing the Eastmoney summary', async t => {
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: eastDetail });
+    if (url.href === eastDetail.attach_url_web) return new Response(Buffer.from(textPdf(youaBody)));
+    if (url.hostname === 'www.cninfo.com.cn') return new Promise<Response>((_, reject) => {
+      init!.signal!.addEventListener('abort', () => { cancelled = true; reject(init!.signal!.reason); }, { once: true });
+    });
+    throw new Error('unexpected request');
+  });
+  const result = await answerAnnouncements({ kind: 'notices', targets: ['002277'] }, youaClient,
+    new AnnouncementReader(), async () => '摘要：已取得批复', AbortSignal.timeout(6000));
+  assert.ok(cancelled);
+  assert.match(result, /摘要：已取得批复/);
+  assert.match(result, /正文来源：东方财富转载/);
+  assert.doesNotMatch(result, /https?:\/\//);
+});
+
+test('a mismatched Eastmoney response reuses the CNInfo match to read the official PDF once', async t => {
+  const calls: URL[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    calls.push(url);
+    if (url.hostname === 'np-cnotice-wap.eastmoney.com') return response({ data: { ...eastDetail, art_code: 'AN000' } });
+    if (url.pathname.endsWith('/topSearch/query')) return response([{ code: '002277', orgId: 'org' }]);
+    if (url.pathname.endsWith('/hisAnnouncement/query')) return response({ announcements: [youaListing] });
+    if (url.hostname === 'static.cninfo.com.cn') return new Response(Buffer.from(textPdf('证券代码：002277 ' + youaBody)));
+    throw new Error('unexpected request');
+  });
+  const article = await new AnnouncementReader().read(youa, youa.代码);
+  assert.match(article.body, /经审核/);
+  assert.equal(article.url, 'https://static.cninfo.com.cn/' + youaListing.adjunctUrl);
+  assert.equal(article.source, undefined);
+  assert.deepEqual(calls.map(u => u.hostname).sort(), ['np-cnotice-wap.eastmoney.com', 'static.cninfo.com.cn', 'www.cninfo.com.cn', 'www.cninfo.com.cn']);
 });
 
 test('unmatched or unsafe reprints never fetch an attachment; digit-only PDFs never reach Claude', async t => {
-  let detail = eastDetail;
+  const { notice_content: _content, ...metadataOnly } = eastDetail;
+  let detail = metadataOnly;
   const files: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL) => {
     if (url.hostname === 'www.cninfo.com.cn') return response([]);
@@ -1036,7 +1177,7 @@ test('unmatched or unsafe reprints never fetch an attachment; digit-only PDFs ne
     await assert.rejects(reader.read(youa, '002277'));
   }
   assert.deepEqual(files, []);
-  detail = eastDetail;
+  detail = metadataOnly;
   let summaries = 0;
   const output = await answerAnnouncements({ kind: 'notices', targets: ['002277'] }, {
     async query() { return [{ ...candidate, code: '002277', rows: [youa] }]; },

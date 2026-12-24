@@ -60,8 +60,8 @@ export function unreadableNotice(candidate: Notice, error: unknown): string {
 
 export function articleEntry(article: AnnouncementArticle, message: string): string {
   const title = `### ${article.date}｜${article.title}`;
-  const link = article.source === 'eastmoney' ? '来源：东方财富转载（待官方核实）\n[查看公告 PDF](' + article.url + ')'
-    : `[查看官方原文](${article.url})`;
+  const link = article.source === 'eastmoney' ? '正文来源：东方财富转载'
+    : '[查看官方原文](' + article.url + ')';
   return [title, message, link].filter(Boolean).join('\n');
 }
 

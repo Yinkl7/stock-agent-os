@@ -1,7 +1,7 @@
 import type { AkResult } from '../aktools.js';
 import { selectNotices } from './candidates.js';
 import { stockChoices, type StockDataClient } from '../stock-data.js';
-import type { AnnouncementReader } from './reader.js';
+import type { AnnouncementReader, AnnouncementReadResult } from './reader.js';
 import type { AnnouncementArticle, AnnouncementQuery } from './types.js';
 import { articleEntry, candidateFailure, invalidNotice, progressCounts, queryHeader, unreadableNotice } from './render.js';
 
@@ -89,7 +89,7 @@ export async function answerAnnouncements(query: AnnouncementQuery, client: Stoc
           continue;
         }
         const candidate = slot.row;
-        let article: AnnouncementArticle;
+        let article: AnnouncementReadResult;
         try {
           article = await reader.read(candidate, candidate.代码, signal);
         } catch (error) {
@@ -100,18 +100,20 @@ export async function answerAnnouncements(query: AnnouncementQuery, client: Stoc
           continue;
         }
         if (signal?.aborted || authenticationFailed) return;
+        let message: string;
+        let summarized = false;
         try {
-          const summary = (await summarize(article)).trim();
-          if (!summary) throw new Error('empty summary');
-          entries[index] = articleEntry(article, summary);
-          completed++;
+          message = (await summarize(article)).trim();
+          if (!message) throw new Error('empty summary');
+          summarized = true;
         } catch (error) {
           const auth = error instanceof Error && /(?:stderr|output)_category=authentication|output_detail=login_required/.test(error.message);
           authenticationFailed ||= auth;
-          if (!signal?.aborted) summaryFailed++;
-          const reason = signal?.aborted || auth ? '' : 'Claude 摘要生成失败，请稍后重试。';
-          entries[index] = articleEntry(article, reason);
+          message = signal?.aborted || auth ? '' : 'Claude 摘要生成失败，请稍后重试。';
         }
+        entries[index] = articleEntry(article, message);
+        if (summarized) completed++;
+        else if (!signal?.aborted) summaryFailed++;
         report();
       }
     };

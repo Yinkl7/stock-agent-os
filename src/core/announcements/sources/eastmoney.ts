@@ -9,7 +9,7 @@ const text = z.string().trim().min(1);
 
 const reprintSchema = z.object({
   data: z.object({
-    art_code: text, notice_title: text, notice_date: text,
+    art_code: text, notice_title: text, notice_date: text, notice_content: z.string().nullish(),
     security: z.array(z.object({ stock: text, short_name: text })),
     attach_type: z.literal('0'), attach_url_web: z.httpUrl(),
   }),
@@ -38,7 +38,11 @@ export async function eastmoneyArticle(candidate: Notice, id: string, signal?: A
       throw new AnnouncementReadError('reprint_mismatch');
     }
     const bytes = await responseBytes(await request(url), maxPdfBytes);
-    const article = await pdfArticle(candidate.代码, candidate.名称, candidate.公告标题, candidate.公告日期, url, bytes, signal);
+    // 监管批复的列表标题可能缩写。只用已核对的详情提取文号与完整标题，不作摘要正文。
+    const approval = candidate.公告标题.endsWith('批复') && typeof data.notice_content === 'string'
+      ? normalizeTitle(data.notice_content.slice(0, 300)).match(/证监许可〔\d{4}〕\d+号关于[^。]{1,160}?的批复/u)?.[0]
+      : undefined;
+    const article = await pdfArticle(candidate.代码, candidate.名称, candidate.公告标题, candidate.公告日期, url, bytes, signal, approval);
     return { ...article, source: 'eastmoney' };
   } catch (error) {
     signal?.throwIfAborted();
