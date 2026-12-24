@@ -12,9 +12,11 @@ import { actionJsonSchema, parseAction, type Action, type AiResult } from '../co
 export interface Invocation { command: string; args: string[] }
 export function buildInvocation(cli: CliId, schemaPath: string, botId?: string): Invocation {
   const search = botId === 'news-assistant';
+  const summary = botId === 'announcement-summarizer';
   if (cli === 'claude') return {
     command: 'claude',
-    args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']), '--json-schema', JSON.stringify(actionJsonSchema),
+    args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']),
+      ...(summary ? [] : ['--json-schema', JSON.stringify(actionJsonSchema)]),
       '--tools', search ? 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url' : '', ...(search ? ['--allowedTools', 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url'] : []),
       '--strict-mcp-config', '--mcp-config', JSON.stringify(search ? { mcpServers: { deepseek_reader: {
         command: process.execPath,
@@ -23,7 +25,7 @@ export function buildInvocation(cli: CliId, schemaPath: string, botId?: string):
           fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './deepseek-reader-mcp.ts' : './deepseek-reader-mcp.js', import.meta.url)),
         ],
       } } } : { mcpServers: {} }),
-      '--setting-sources', '', '--settings', '{"disableAllHooks":true}',
+      '--setting-sources', summary ? 'user' : '', '--settings', '{"disableAllHooks":true}',
       '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk'],
   };
   return {
@@ -46,6 +48,12 @@ export function childEnvironment(env: NodeJS.ProcessEnv, credentialNames: string
 export function decodeClaude(output: string): Action {
   const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
   return parseAction(envelope.structured_output);
+}
+function decodeAnnouncement(output: string): Action | undefined {
+  const envelope = z.object({ type: z.literal('result'), subtype: z.literal('success'),
+    is_error: z.literal(false), result: z.string() }).parse(JSON.parse(output));
+  if (!envelope.result.trim()) return;
+  return parseAction({ action: 'reply', text: envelope.result, targetBotId: '', instruction: '' });
 }
 export function decodeNews(output: string, goal: string, cutoff: number, searched: number): AiResult {
   const lines = output.trim().split('\n');
@@ -187,12 +195,28 @@ export function createRunner(timeoutMs: number, credentialNames: string[], signa
         if (searchedAt === undefined && line.trim() && isSearchCall(line)) searchedAt = Date.now();
       };
       const invocation = invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
+      const summary = bot.enabled && bot.defaultCli === 'claude' && bot.id === 'announcement-summarizer';
+      const deadline = Date.now() + timeoutMs;
       const output = await runProcess(invocation, prompt, bot.workspace, env, timeoutMs, combinedSignal, news ? observe : undefined);
       try {
         if (news) return decodeNews(output, goal, receivedAt, searchedAt ?? Date.now());
-        return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
+        if (summary) {
+          const reply = decodeAnnouncement(output);
+          if (reply) return reply;
+        } else {
+          return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
+        }
       }
       catch { throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本'); }
+      // 仅成功但正文为空时重试，沿用原截止时间和取消信号。
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('AI 调用超时');
+      const retry = await runProcess(invocation, prompt, bot.workspace, env, remaining, combinedSignal);
+      try {
+        const reply = decodeAnnouncement(retry);
+        if (reply) return reply;
+      } catch { /* 与其他 CLI 解码错误统一处理 */ }
+      throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本');
     } finally { await rm(directory, { recursive: true, force: true }); }
   };
 }

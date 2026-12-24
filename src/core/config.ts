@@ -17,12 +17,14 @@ const botSchema = z.strictObject({
 const configSchema = z.strictObject({
   teamLeader: id,
   maxDispatches: z.number().int().min(1).max(8).default(3),
+  announcementConcurrency: z.number().int().min(1).max(3).default(2),
   cliTimeoutMs: z.number().int().min(1000).max(600000).default(120000),
   bots: z.array(botSchema).min(1).max(20),
 });
 export type CliId = 'claude' | 'codex';
 export type BotConfig = z.infer<typeof botSchema> & { appId: string; appSecret: string };
-export type Config = Omit<z.infer<typeof configSchema>, 'bots'> & {
+export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementConcurrency'> & {
+  announcementConcurrency?: number;
   bots: BotConfig[];
   ownerOpenId?: string;
   stockListPath?: string;

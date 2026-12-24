@@ -1,0 +1,88 @@
+import { z } from 'zod';
+
+const endpoints = z.enum([
+  'stock_zh_a_hist_tx',
+  'stock_profile_cninfo', 'stock_board_industry_info_ths', 'stock_board_concept_info_ths',
+  'stock_sector_spot', 'stock_sector_detail',
+  'stock_zh_a_hist_em', 'stock_info_a_code_name', 'stock_individual_info_em',
+  'stock_fund_flow_individual_hist_em', 'stock_individual_notice_report',
+  'stock_board_industry_spot_em', 'stock_board_industry_name_em', 'stock_board_industry_cons_em',
+  'stock_board_concept_spot_em', 'stock_board_concept_name_em', 'stock_board_concept_cons_em',
+  'stock_balance_sheet_by_report_em', 'stock_profit_sheet_by_report_em',
+  'stock_cash_flow_sheet_by_report_em', 'stock_financial_analysis_indicator_em',
+]);
+type Endpoint = z.infer<typeof endpoints>;
+export type RawRow = Record<string, unknown>;
+
+const detail = z.object({
+  name: z.string(),
+  rate_limit: z.string().nullish(),
+  params: z.array(z.object({ name: z.string(), required: z.boolean() })),
+});
+
+export class AkError extends Error {
+  constructor(
+    readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
+    readonly httpStatus?: number,
+  ) { super(reason); }
+}
+
+// 每个批次只复用接口定义，数据缓存由 AKTools 负责。
+export class AkHttp {
+  private readonly catalog = new Map<Endpoint, z.infer<typeof detail>>();
+  private readonly base: string;
+
+  constructor(port: number, private readonly timeoutMs: number, private readonly signal?: AbortSignal,
+    private readonly cooldown: Map<string, number> = new Map()) {
+    z.int().min(1).max(65535).parse(port);
+    z.int().min(1).max(600000).parse(timeoutMs);
+    this.base = 'http://127.0.0.1:' + port + '/api/';
+  }
+
+  private async get(path: string): Promise<unknown> {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
+    try {
+      const response = await fetch(this.base + path, { signal, redirect: 'manual' });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new AkError('http', response.status);
+      }
+      return await response.json();
+    } catch (error) {
+      this.signal?.throwIfAborted();
+      if (error instanceof AkError) throw error;
+      if (timeout.aborted) throw new AkError('timeout');
+      throw new AkError(error instanceof SyntaxError ? 'invalid_json' : 'network');
+    }
+  }
+
+  async read(name: Endpoint, params: Record<string, string> = {}, onRequest?: () => void): Promise<RawRow[]> {
+    endpoints.parse(name);
+    let info = this.catalog.get(name);
+    if (!info) {
+      const parsed = detail.safeParse(await this.get('interfaces/' + name));
+      if (!parsed.success || parsed.data.name !== name) throw new AkError('contract');
+      info = parsed.data;
+      this.catalog.set(name, info);
+    }
+    const allowed = new Set(info.params.map(p => p.name));
+    if (Object.keys(params).some(key => key.startsWith('_') || !allowed.has(key)) ||
+        info.params.some(p => p.required && !Object.hasOwn(params, p.name))) throw new AkError('contract');
+    const query = new URLSearchParams(params).toString();
+    // AKTools 标记的东方财富行情接口共用限流，财务和公告接口不受影响。
+    const group = info.rate_limit === 'eastmoney_push2' ? this.base + info.rate_limit : undefined;
+    if (group && Date.now() < (this.cooldown.get(group) ?? 0)) throw new AkError('http', 429);
+    onRequest?.();
+    const rows = await this.get('public/' + name + (query ? '?' + query : '')).catch(error => {
+      if (group && error instanceof AkError && error.httpStatus === 429) {
+        this.cooldown.set(group, Date.now() + 300_000);
+      }
+      throw error;
+    });
+    if (!Array.isArray(rows) || rows.some(r => !r || typeof r !== 'object' || Array.isArray(r))) {
+      throw new AkError('contract');
+    }
+    return rows;
+  }
+}
