@@ -54,4 +54,5 @@ export interface AkResult {
 
 export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
+  listStocks?(signal?: AbortSignal): Promise<Stock[]>;
 }

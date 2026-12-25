@@ -1,4 +1,4 @@
-import type { AkQuery, AkResult, StockDataClient } from './types.js';
+import type { AkQuery, AkResult, Stock, StockDataClient } from './types.js';
 export type { StockDataClient } from './types.js';
 
 const date = /(?<!\d)(?:(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)|(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?)/gu;
@@ -194,11 +194,44 @@ function renderResult(result: AkResult): string {
   return lines.join('\n');
 }
 
-export async function answerStockData(goal: string, client: StockDataClient, signal?: AbortSignal): Promise<string> {
+function extractResolvedStocks(results: AkResult[]): Stock[] {
+  const seen = new Map<string, Stock>();
+  for (const result of results) {
+    if (result.status === 'ambiguous' || result.status === 'unmatched') continue;
+    const code = result.code?.trim();
+    if (!code || !/^\d{6}$/.test(code) || seen.has(code)) continue;
+    const row = result.rows[0];
+    const rowName = typeof row?.股票简称 === 'string' ? row.股票简称.trim()
+      : typeof row?.名称 === 'string' ? row.名称.trim() : '';
+    const name = result.name?.trim() || rowName;
+    seen.set(code, { code, name });
+  }
+  return [...seen.values()];
+}
+
+export async function queryStockData(
+  goal: string,
+  client: StockDataClient,
+  signal?: AbortSignal,
+): Promise<{ text: string; title: string; stocks: Stock[] }> {
   const query = parseStockDataRequest(goal);
-  if (!query || (query.kind !== 'board' && !query.targets.length)) return '请提供股票代码或名称，或提供板块名称后再查询板块、财报或公告。';
+  if (!query || (query.kind !== 'board' && !query.targets.length)) {
+    return {
+      title: '数据查询',
+      text: '请提供股票代码或名称，或提供板块名称后再查询板块、财报或公告。',
+      stocks: [],
+    };
+  }
   const results = await client.query(query, signal);
   const title = query.kind === 'report' ? '财报查询' : query.kind === 'notices' ? '公告候选查询'
     : query.kind === 'industry' ? '所属行业查询' : '板块信息查询';
-  return `${title}\n${results.map(renderResult).join('\n\n')}`;
+  return {
+    title,
+    text: `${title}\n${results.map(renderResult).join('\n\n')}`,
+    stocks: query.kind === 'board' ? [] : extractResolvedStocks(results),
+  };
+}
+
+export async function answerStockData(goal: string, client: StockDataClient, signal?: AbortSignal): Promise<string> {
+  return (await queryStockData(goal, client, signal)).text;
 }

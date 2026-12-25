@@ -115,9 +115,15 @@ test('stock command without a configured owner gives a safe response', async () 
 });
 
 test('malformed stock command shows usage without invoking AI', async () => {
-  const harness = await createHarness();
+  const harness = await createHarness('ou_owner', undefined, { async query() { return []; } });
   try {
-    await harness.send('/股票添加 603667', 'add-malformed');
+    await harness.send('/股票添加', 'add-empty');
+    assert.match(harness.replies.at(-1) ?? '', /用法/);
+
+    await harness.send('/股票添加 123', 'add-invalid');
+    assert.match(harness.replies.at(-1) ?? '', /用法/);
+
+    await harness.send('/股票添加 603667', 'add-offline-code-only');
 
     assert.equal(harness.aiCalls(), 0);
     assert.match(harness.replies.at(-1) ?? '', /用法/);

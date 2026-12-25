@@ -258,13 +258,42 @@ async function lookup(read: Read, query: Exclude<AkQuery, { kind: 'flow' | 'boar
 }
 
 const stock = z.object({ code, name: text });
-async function directory(http: AkHttp) {
-  const rows = await http.read('stock_info_a_code_name');
-  const named = rows.filter(row => text.safeParse(row.name).success);
-  return { named, incomplete: named.length !== rows.length };
+interface DirectorySnapshot {
+  port: number;
+  fetchedAt: number;
+  named: RawRow[];
+  incomplete: boolean;
+  stocks: Stock[];
 }
 
-function resolveName(index: Awaited<ReturnType<typeof directory>>, target: string): Stock[] {
+async function fetchDirectory(http: AkHttp): Promise<Omit<DirectorySnapshot, 'port' | 'fetchedAt'>> {
+  const rows = await http.read('stock_info_a_code_name');
+  const named = rows.filter(row => text.safeParse(row.name).success);
+  const stocks: Stock[] = [];
+  for (const row of named) {
+    const parsed = stock.safeParse({
+      code: typeof row.code === 'string' ? row.code.trim() : row.code,
+      name: typeof row.name === 'string' ? row.name.trim() : row.name,
+    });
+    if (parsed.success) stocks.push(parsed.data);
+  }
+  return { named, incomplete: named.length !== rows.length, stocks };
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+function resolveName(index: Pick<DirectorySnapshot, 'named' | 'incomplete'>, target: string): Stock[] {
   // 先匹配名称，再校验入选行；无关代码异常不应导致整份目录失效。
   const matches = index.named.filter(row => String(row.name).trim().includes(target));
   const exact = matches.filter(row => String(row.name).trim() === target);
@@ -274,15 +303,55 @@ function resolveName(index: Awaited<ReturnType<typeof directory>>, target: strin
 
 type Options = { port?: number; timeoutMs?: number; now?: () => Date };
 export class AkTools {
+  private static readonly DIRECTORY_TTL_MS = 24 * 60 * 60 * 1000;
   private readonly cooldown = new Map<string, number>();
+  private directoryCache?: DirectorySnapshot;
+  private directoryInFlight?: { port: number; promise: Promise<Omit<DirectorySnapshot, 'port' | 'fetchedAt'>> };
   constructor(private readonly options: Options = {}) {}
+
+  private async loadDirectory(
+    port: number,
+    timeoutMs: number,
+    now: () => Date,
+    signal?: AbortSignal,
+  ): Promise<DirectorySnapshot> {
+    signal?.throwIfAborted();
+    const nowMs = now().getTime();
+    if (this.directoryCache
+      && this.directoryCache.port === port
+      && nowMs - this.directoryCache.fetchedAt < AkTools.DIRECTORY_TTL_MS) {
+      return this.directoryCache;
+    }
+    if (!this.directoryInFlight || this.directoryInFlight.port !== port) {
+      const http = new AkHttp(port, timeoutMs, undefined, this.cooldown);
+      const promise = fetchDirectory(http).then(data => {
+        this.directoryCache = { port, fetchedAt: now().getTime(), ...data };
+        return data;
+      }).finally(() => {
+        if (this.directoryInFlight?.promise === promise) {
+          this.directoryInFlight = undefined;
+        }
+      });
+      // 防止所有调用方提前取消后，共享请求拒绝产生 UnhandledPromiseRejection。
+      promise.catch(() => {});
+      this.directoryInFlight = { port, promise };
+    }
+    const data = await raceWithAbort(this.directoryInFlight.promise, signal);
+    return { port, fetchedAt: now().getTime(), ...data };
+  }
+
+  async listStocks(signal?: AbortSignal): Promise<Stock[]> {
+    const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
+    const snapshot = await this.loadDirectory(port, timeoutMs, now, signal);
+    return snapshot.stocks;
+  }
 
   async query(input: AkQuery, signal?: AbortSignal): Promise<AkResult[]> {
     const query = querySchema.parse(input);
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     const http = new AkHttp(port, timeoutMs, signal, this.cooldown);
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now());
-    let names: ReturnType<typeof directory> | undefined;
+    let names: Promise<DirectorySnapshot> | undefined;
     const limited = new Set<string>();
     const results: AkResult[] = [];
     for (const target of query.kind === 'board' ? [query.symbol] : query.targets) {
@@ -305,7 +374,7 @@ export class AkTools {
         let symbol = target;
         if (query.kind !== 'board' && !code.safeParse(target).success) {
           result.sources.push('stock_info_a_code_name');
-          names ??= directory(http);
+          names ??= this.loadDirectory(port, timeoutMs, now, signal);
           const candidates = resolveName(await names, target);
           if (!candidates.length) {
             if (query.kind === 'notices') result.status = 'unmatched';

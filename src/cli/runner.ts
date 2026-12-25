@@ -13,7 +13,7 @@ export type CliProfile =
   | { mode: 'action' }
   | { mode: 'news_search' }
   | { mode: 'plain_text'; settingSources?: string; retryOnEmpty?: boolean }
-  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; settingSources?: string };
+  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; addDirs?: string[]; settingSources?: string };
 
 export function resolveCliProfile(profileOrBotId?: CliProfile | string): CliProfile {
   if (profileOrBotId && typeof profileOrBotId === 'object') return profileOrBotId;
@@ -33,6 +33,7 @@ export function buildProfileInvocation(cli: CliId, schemaPath: string, profile: 
     : profile.mode === 'structured_json'
       ? (profile.tools ?? [])
       : [];
+  const addDirs = profile.mode === 'structured_json' ? (profile.addDirs ?? []) : [];
   const schema = profile.mode === 'structured_json' ? profile.jsonSchema : plain ? undefined : actionJsonSchema;
   const settingSources = profile.mode === 'plain_text' || profile.mode === 'structured_json'
     ? (profile.settingSources ?? '')
@@ -42,6 +43,7 @@ export function buildProfileInvocation(cli: CliId, schemaPath: string, profile: 
     args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']),
       ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
       '--tools', tools.join(','), ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
+      ...(addDirs.length ? ['--add-dir', ...addDirs] : []),
       '--strict-mcp-config', '--mcp-config', JSON.stringify(search ? { mcpServers: { deepseek_reader: {
         command: process.execPath,
         args: [

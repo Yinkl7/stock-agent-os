@@ -14,6 +14,7 @@ config/schedules/
 !/tests/aktools-bootstrap.test.ts
 !/tests/aktools-scripts.test.ts
 !/tests/stock-list-team.test.ts
+!/tests/stock-import.test.ts
 !/tests/stock-data.test.ts
 !/tests/stock-data-team.test.ts
 !/tests/announcement-team.test.ts

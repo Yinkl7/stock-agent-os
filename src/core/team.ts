@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
-import { buildAnswerContinuationCard, buildTaskCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
-import type { CardAction, CardActionResponse, ReceiveIdType } from '../im/feishu.js';
+import { buildAnswerContinuationCard, buildStockDataCard, buildTaskCard, splitMarkdownAnswer, type CardJson, type StockCardEntry } from '../im/card.js';
+import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
 import type { IncomingMessage } from '../im/messages.js';
 import {
   AnnouncementReader,
@@ -13,14 +13,18 @@ import {
 } from './announcements/index.js';
 import { runDispatchLoop } from './dispatch.js';
 import { AkTools } from './market/aktools.js';
-import { announcementOptions, answerStockData, isStockDataRequest, parseStockDataRequest } from './market/stock-data.js';
-import type { StockDataClient } from './market/types.js';
+import { announcementOptions, isStockDataRequest, parseStockDataRequest, queryStockData } from './market/stock-data.js';
+import type { Stock, StockDataClient } from './market/types.js';
 import { renderNews, type SearchReport } from './news.js';
 import type { RunAi } from './protocol.js';
 import { handleScheduleCardAction, handleScheduleCommand } from './schedule/handler.js';
 import { ScheduleRunner, type ScheduleExecutionResult } from './schedule/runner.js';
 import { ScheduleStore, type ScheduleItem } from './schedule/store.js';
-import { handleStockCommand } from './stocks/handler.js';
+import { StockDirectory } from './stocks/directory.js';
+import { handleStockCardAction } from './stocks/card-actions.js';
+import { handleNaturalStockRequest, handleStockCommand, handleStockMediaImport } from './stocks/handler.js';
+import { StockImportDraftStore } from './stocks/import.js';
+import { isImportIntentText, parseNaturalStockIntent } from './stocks/parsers.js';
 import { StockListStore } from './stocks/store.js';
 
 export type { RunAi } from './protocol.js';
@@ -48,6 +52,8 @@ export interface TaskCardPorts {
   updateCard(botId: string, cardMessageId: string, card: CardJson): Promise<void>;
   sendText?(botId: string, receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<void>;
   sendCard?(botId: string, receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<string>;
+  getMessage?(botId: string, messageId: string): Promise<FetchedMessage | undefined>;
+  downloadResource?(botId: string, messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
 }
 
 interface DeliveryChannel {
@@ -78,6 +84,8 @@ export class Team {
   private readonly activeTasks = new Map<string, ActiveTask>();
   private readonly bots: Map<string, BotConfig>;
   private readonly stocks: StockListStore;
+  private readonly stockDirectory: StockDirectory;
+  private readonly stockDrafts = new StockImportDraftStore();
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: ScheduleRunner;
   private readonly stockData: StockDataClient;
@@ -96,6 +104,7 @@ export class Team {
     this.scheduleStore = new ScheduleStore(config.schedulePath ?? resolve('config/schedules/owner.json'));
     this.scheduler = new ScheduleRunner(this.scheduleStore, item => this.executeScheduledTask(item));
     this.stockData = stockData ?? new AkTools();
+    this.stockDirectory = new StockDirectory(this.stockData);
     this.announcementReader = announcementReader ?? new AnnouncementReader();
   }
 
@@ -127,6 +136,27 @@ export class Team {
         return;
       }
     }
+    const replyCard = this.cards ? (card: CardJson) => this.cards!.replyCard(botId, message.messageId, card) : undefined;
+    if (botId === 'news-assistant' && (message.attachments?.length || (message.parentId && isImportIntentText(message.text, { allowEmpty: false })))) {
+      const handled = await handleStockMediaImport({
+        bot,
+        message,
+        stocks: this.stocks,
+        directory: this.stockDirectory,
+        drafts: this.stockDrafts,
+        ownerOpenId: this.config.ownerOpenId,
+        runAi: this.runAi,
+        respond: text => this.reply(botId, message.messageId, text),
+        replyCard,
+        getMessage: this.cards?.getMessage ? messageId => this.cards!.getMessage!(botId, messageId) : undefined,
+        downloadResource: this.cards?.downloadResource
+          ? (messageId, fileKey, type, maxBytes) => this.cards!.downloadResource!(botId, messageId, fileKey, type, maxBytes)
+          : undefined,
+        acquireSlot: () => this.acquireSlot(),
+        ocrTimeoutMs: Math.min(this.config.cliTimeoutMs, 120_000),
+      });
+      if (handled) return;
+    }
     if (!message.text) {
       await this.reply(botId, message.messageId, message.chatType === 'p2p' ? '请输入你的问题或任务。' : '请在 @ 后输入你的问题或任务。');
       return;
@@ -144,13 +174,37 @@ export class Team {
         store: this.scheduleStore,
         runner: this.scheduler,
         respond: text => this.reply(botId, message.messageId, text),
-        replyCard: this.cards ? card => this.cards!.replyCard(botId, message.messageId, card) : undefined,
+        replyCard,
       });
       return;
     }
     if (botId === 'news-assistant' && message.text.startsWith('/股票')) {
-      await handleStockCommand(message, this.stocks, this.config.ownerOpenId, text => this.reply('news-assistant', message.messageId, text));
+      await handleStockCommand({
+        message,
+        stocks: this.stocks,
+        directory: this.stockDirectory,
+        drafts: this.stockDrafts,
+        ownerOpenId: this.config.ownerOpenId,
+        respond: text => this.reply('news-assistant', message.messageId, text),
+        replyCard,
+      });
       return;
+    }
+    if (botId === 'news-assistant') {
+      const intent = parseNaturalStockIntent(message.text);
+      if (intent) {
+        await handleNaturalStockRequest({
+          intent,
+          message,
+          stocks: this.stocks,
+          directory: this.stockDirectory,
+          drafts: this.stockDrafts,
+          ownerOpenId: this.config.ownerOpenId,
+          respond: text => this.reply('news-assistant', message.messageId, text),
+          replyCard,
+        });
+        return;
+      }
     }
 
     const delivery: DeliveryChannel = {
@@ -285,17 +339,26 @@ export class Team {
 
     let search: SearchReport | undefined;
     let stage = 'acknowledgement';
-    const finish = async (answer: string) => {
+    const finish = async (answer: string, quickAddStocks?: StockCardEntry[]) => {
       controller.signal.throwIfAborted();
       stage = 'final_reply';
-      if (!task.cardMessageId) return delivery.sendText(answer);
+      if (!task.cardMessageId) {
+        if (quickAddStocks?.length && delivery.sendCard) {
+          const sent = await delivery.sendCard(buildStockDataCard(task.cardTitle, answer, quickAddStocks))
+            .then(() => true)
+            .catch(() => false);
+          if (sent) return;
+        }
+        return delivery.sendText(answer);
+      }
       task.terminal = true;
       const parts = splitMarkdownAnswer(answer);
       for (const [index, part] of parts.entries()) {
+        const footerStocks = index === parts.length - 1 ? quickAddStocks : undefined;
         try {
-          if (index === 0) await this.updateTaskCard(task, 'success', '执行完成', part);
+          if (index === 0) await this.updateTaskCard(task, 'success', '执行完成', part, footerStocks);
           else if (delivery.sendContinuationCard) {
-            await delivery.sendContinuationCard(buildAnswerContinuationCard(task.cardTitle, index + 1, parts.length, part));
+            await delivery.sendContinuationCard(buildAnswerContinuationCard(task.cardTitle, index + 1, parts.length, part, footerStocks));
           } else {
             await delivery.sendText(part);
           }
@@ -312,9 +375,25 @@ export class Team {
       console.info(`[任务 ${taskId}] 开始 bot=${botId}${scheduled ? ` scheduled=${scheduleName}` : ''}`);
       if (stockLookup) {
         stage = 'stock_data';
-        const answer = await answerStockData(goal, this.stockData, controller.signal)
-          .catch(() => '数据查询失败，请检查 AKTools 服务是否已启动，或稍后重试。');
-        await delivery.sendText(answer);
+        let lookupFailed = false;
+        const result = await queryStockData(goal, this.stockData, controller.signal).catch(() => {
+          lookupFailed = true;
+          return {
+            title: '数据查询',
+            text: '数据查询失败，请检查 AKTools 服务是否已启动，或稍后重试。',
+            stocks: [] as Stock[],
+          };
+        });
+        if (!lookupFailed && delivery.sendCard) {
+          const quickAddStocks = await this.filterQuickAddStocks(result.stocks, requesterOpenId, scheduled, controller.signal);
+          if (quickAddStocks.length) {
+            const sent = await delivery.sendCard(buildStockDataCard(result.title, result.text, quickAddStocks))
+              .then(() => true)
+              .catch(() => false);
+            if (sent) return { status: 'success' };
+          }
+        }
+        await delivery.sendText(result.text);
         return { status: 'success' };
       }
       if (useCard) {
@@ -335,6 +414,7 @@ export class Team {
         const deadline = new AbortController();
         const timer = setTimeout(() => deadline.abort(), Math.min(this.config.cliTimeoutMs, 300_000));
         const signal = AbortSignal.any([controller.signal, deadline.signal]);
+        const resolvedNoticeStocks = new Map<string, Stock>();
         const query = (input: AnnouncementQuery, list?: ReadonlyMap<string, string>) => answerAnnouncements(
           input,
           this.stockData,
@@ -344,6 +424,7 @@ export class Team {
           detail => { task.detail = detail.length > 4000 ? splitMarkdownAnswer(detail)[0]! : detail; },
           this.config.announcementConcurrency,
           list,
+          directNotice ? stock => { resolvedNoticeStocks.set(stock.code, stock); } : undefined,
         );
         let outcome: ScheduleExecutionResult = { status: 'success' };
         let answer: string;
@@ -359,7 +440,10 @@ export class Team {
         } finally {
           clearTimeout(timer);
         }
-        await finish(answer);
+        const quickAddStocks = directNotice && outcome.status === 'success'
+          ? await this.filterQuickAddStocks([...resolvedNoticeStocks.values()], requesterOpenId, scheduled, controller.signal)
+          : [];
+        await finish(answer, quickAddStocks);
         return outcome;
       }
 
@@ -424,6 +508,15 @@ export class Team {
     const scheduleResponse = await handleScheduleCardAction(action, this.config.ownerOpenId, this.scheduleStore, this.scheduler);
     if (scheduleResponse) return scheduleResponse;
 
+    const stockResponse = await handleStockCardAction(
+      action,
+      this.config.ownerOpenId,
+      this.stocks,
+      this.stockDirectory,
+      this.stockDrafts,
+    );
+    if (stockResponse) return stockResponse;
+
     if (action.value.action !== 'cancel_task' || typeof action.value.taskId !== 'string') return;
     const task = this.activeTasks.get(action.value.taskId);
     if (!task || task.terminal) return { toast: { type: 'warning', content: '任务已结束或不存在。' } };
@@ -435,7 +528,45 @@ export class Team {
     return { toast: { type: 'success', content: '已发送终止指令。' } };
   }
 
-  private async updateTaskCard(task: ActiveTask, status: 'running' | 'success' | 'failed' | 'cancelled', detail: string, answer?: string): Promise<void> {
+  private acquireSlot(): (() => void) | undefined {
+    if (this.active >= 4) return undefined;
+    this.active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active--;
+    };
+  }
+
+  private async filterQuickAddStocks(
+    candidates: Stock[],
+    requesterOpenId: string,
+    scheduled: boolean,
+    signal?: AbortSignal,
+  ): Promise<StockCardEntry[]> {
+    if (scheduled || !candidates.length || !this.config.ownerOpenId || requesterOpenId !== this.config.ownerOpenId) {
+      return [];
+    }
+    const existingCodes = new Set(
+      (await this.stocks.list().catch(() => [])).map(stock => stock.code),
+    );
+    const result: StockCardEntry[] = [];
+    for (const candidate of candidates) {
+      if (existingCodes.has(candidate.code)) continue;
+      const name = candidate.name.trim() || (await this.stockDirectory.lookupName(candidate.code, signal)) || candidate.code;
+      result.push({ code: candidate.code, name });
+    }
+    return result;
+  }
+
+  private async updateTaskCard(
+    task: ActiveTask,
+    status: 'running' | 'success' | 'failed' | 'cancelled',
+    detail: string,
+    answer?: string,
+    quickAddStocks?: StockCardEntry[],
+  ): Promise<void> {
     if (!task.cardMessageId || !task.updateCard) return;
     task.detail = detail;
     const card = buildTaskCard({
@@ -445,6 +576,7 @@ export class Team {
       answer,
       taskId: task.taskId,
       durationMs: Date.now() - task.startedAt,
+      quickAddStocks,
     });
     const update = task.cardUpdateQueue.then(() => task.updateCard!(task.cardMessageId!, card));
     task.cardUpdateQueue = update.catch(() => {});

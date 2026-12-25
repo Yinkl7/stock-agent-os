@@ -1,4 +1,4 @@
-import type { AkResult, StockDataClient } from '../market/types.js';
+import type { AkResult, Stock, StockDataClient } from '../market/types.js';
 import { selectNotices } from './candidates.js';
 import { stockChoices } from '../market/stock-data.js';
 import type { AnnouncementReader, AnnouncementReadResult } from './reader.js';
@@ -9,7 +9,8 @@ export type AnnouncementSummarizer = (article: AnnouncementArticle) => Promise<s
 
 export async function answerAnnouncements(query: AnnouncementQuery, client: StockDataClient,
   reader: AnnouncementReader, summarize: AnnouncementSummarizer, signal?: AbortSignal,
-  progress?: (detail: string) => void, concurrency = 2, list?: ReadonlyMap<string, string>): Promise<string> {
+  progress?: (detail: string) => void, concurrency = 2, list?: ReadonlyMap<string, string>,
+  onResolved?: (stock: Stock) => void): Promise<string> {
   const requestedCount = Math.min(10, Math.max(1, query.limit ?? 10));
   const input = query.range ? query : { ...query, limit: requestedCount };
   const blocks: string[] = [];
@@ -35,7 +36,11 @@ export async function answerAnnouncements(query: AnnouncementQuery, client: Stoc
   }
 
   for await (const result of results()) {
-    const name = result.name ?? list?.get(result.target);
+    const rowName = typeof result.rows[0]?.名称 === 'string' ? result.rows[0].名称.trim() : undefined;
+    const name = result.name ?? list?.get(result.target) ?? (rowName || undefined);
+    if (result.status !== 'ambiguous' && result.status !== 'unmatched' && result.code && /^\d{6}$/.test(result.code)) {
+      onResolved?.({ code: result.code, name: name ?? '' });
+    }
     const label = [result.code ?? result.target, name].filter(Boolean).join(' ');
     const entries: string[] = [];
     if (result.status === 'ambiguous') {

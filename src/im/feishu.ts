@@ -7,6 +7,15 @@ import type { CardJson } from './card.js';
 export interface BotIdentity { openId: string; name: string }
 export type OnMessage = (message: IncomingMessage) => Promise<void>;
 export type ReceiveIdType = 'chat_id' | 'open_id';
+export interface FetchedMessage {
+  messageId: string;
+  messageType: string;
+  content: string;
+}
+export interface DownloadedResource {
+  data: Buffer;
+  contentType?: string;
+}
 export interface CardAction { operatorOpenId: string; messageId: string; value: Record<string, unknown> }
 export interface CardActionResponse {
   toast?: { type: 'success' | 'info' | 'warning' | 'error'; content: string };
@@ -20,6 +29,8 @@ export interface FeishuBot {
   updateCard(messageId: string, card: CardJson): Promise<void>;
   sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<void>;
   sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<string>;
+  getMessage?(messageId: string): Promise<FetchedMessage | undefined>;
+  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
   close(): void;
 }
 export interface FeishuPorts {
@@ -29,12 +40,62 @@ export interface FeishuPorts {
   updateCard(messageId: string, card: CardJson): Promise<unknown>;
   sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<unknown>;
   sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<unknown>;
+  getMessage?(messageId: string): Promise<unknown>;
+  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
   start(handler: (event: unknown) => void, onCardAction?: (event: unknown) => CardActionResponse | undefined | Promise<CardActionResponse | undefined>): Promise<void>;
   close(): void;
 }
 const identitySchema = z.object({ code: z.literal(0), bot: z.object({ open_id: z.string().min(1), app_name: z.string().min(1) }) });
 const replySchema = z.object({ code: z.literal(0), data: z.object({ message_id: z.string().min(1) }) });
 const cardUpdateSchema = z.object({ code: z.literal(0) });
+const fetchedMessageSchema = z.object({
+  code: z.literal(0),
+  data: z.object({
+    items: z.array(z.object({
+      message_id: z.string().min(1),
+      msg_type: z.string().min(1),
+      body: z.object({ content: z.string() }),
+    })).optional(),
+  }).optional(),
+});
+const DEFAULT_MAX_RESOURCE_BYTES = 10 * 1024 * 1024;
+
+function formatByteLimit(maxBytes: number): string {
+  if (maxBytes >= 1024 * 1024) {
+    const mb = maxBytes / (1024 * 1024);
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)}MB`;
+  }
+  return `${maxBytes} 字节`;
+}
+
+export function readLimitedStream(stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      if ('destroy' in stream && typeof stream.destroy === 'function') stream.destroy();
+      reject(error);
+    };
+    stream.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        fail(new Error(`附件大小超过 ${formatByteLimit(maxBytes)} 限制`));
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    stream.on('error', () => fail(new Error('飞书附件下载失败，请检查 im:resource 权限')));
+  });
+}
 
 function parseCardAction(event: unknown): CardAction | undefined {
   const parsed = z.object({
@@ -130,6 +191,27 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage, on
           catch { throw new Error('飞书主动卡片发送失败，请检查机器人权限和可用范围'); }
         },
       } : {}),
+      ...(ports.getMessage ? {
+        async getMessage(messageId) {
+          try {
+            const parsed = fetchedMessageSchema.parse(await ports.getMessage!(messageId));
+            const item = parsed.data?.items?.[0];
+            if (!item) return undefined;
+            return { messageId: item.message_id, messageType: item.msg_type, content: item.body.content };
+          } catch {
+            throw new Error('飞书引用消息读取失败，请检查 im:message:readonly 权限');
+          }
+        },
+      } : {}),
+      ...(ports.downloadResource ? {
+        async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES) {
+          try { return await ports.downloadResource!(messageId, fileKey, type, maxBytes); }
+          catch (error) {
+            if (error instanceof Error && error.message.includes('大小超过')) throw error;
+            throw new Error('飞书附件下载失败，请检查 im:resource 权限');
+          }
+        },
+      } : {}),
       close: () => ports.close(),
     };
   } catch (error) {
@@ -163,6 +245,25 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       params: { receive_id_type: receiveIdType },
       data: { receive_id: receiveId, msg_type: 'interactive', content: JSON.stringify(card) },
     }),
+    getMessage: messageId => client.im.message.get({ path: { message_id: messageId } }),
+    async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES) {
+      const response = await client.im.messageResource.get({
+        path: { message_id: messageId, file_key: fileKey },
+        params: { type },
+      });
+      const headers = typeof response.headers === 'object' && response.headers !== null
+        ? response.headers as Record<string, unknown>
+        : undefined;
+      const rawLength = headers?.['content-length'];
+      const contentLength = typeof rawLength === 'string' || typeof rawLength === 'number' ? Number(rawLength) : NaN;
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        throw new Error(`附件大小超过 ${formatByteLimit(maxBytes)} 限制`);
+      }
+      const rawType = headers?.['content-type'];
+      const contentType = typeof rawType === 'string' ? rawType : undefined;
+      const data = await readLimitedStream(response.getReadableStream(), maxBytes);
+      return { data, ...(contentType ? { contentType } : {}) };
+    },
     start: (handler, cardActionHandler) => new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('飞书长连接启动超时')), 30000);
       const finish = (error?: Error) => {
