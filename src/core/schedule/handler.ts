@@ -50,6 +50,15 @@ export async function buildScheduleEntries(store: ScheduleStore, runner: Schedul
   }));
 }
 
+export async function buildScheduleListCardForStore(
+  store: ScheduleStore,
+  runner: ScheduleRunner,
+  notice?: string,
+): Promise<CardJson> {
+  const entries = await buildScheduleEntries(store, runner);
+  return buildScheduleListCard(entries.map(toScheduleCardEntry), notice);
+}
+
 export async function handleScheduleCommand(params: {
   botId: string;
   message: IncomingMessage;
@@ -210,12 +219,12 @@ export async function handleScheduleCardAction(
     }
   }
 
-  const entries = await buildScheduleEntries(store, runner).catch(error => {
+  const card = await buildScheduleListCardForStore(store, runner, notice).catch(error => {
     console.warn(`[飞书] 卡片操作后刷新定时列表失败: ${error instanceof Error ? error.message : '未知错误'}`);
     return undefined;
   });
-  if (entries) {
-    return { toast, card: { type: 'raw', data: buildScheduleListCard(entries.map(toScheduleCardEntry), notice) } };
+  if (card) {
+    return { toast, card: { type: 'raw', data: card } };
   }
   return { toast };
 }

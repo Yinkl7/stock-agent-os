@@ -1,0 +1,170 @@
+import type { BotConfig } from '../app/config.js';
+import { buildHelpCard, buildStockListCard, type CardJson, type HelpCardSection } from '../im/card.js';
+import type { CardAction, CardActionResponse } from '../im/feishu.js';
+import { SCHEDULE_HELP } from './schedule/commands.js';
+import { buildScheduleListCardForStore } from './schedule/handler.js';
+import type { ScheduleRunner } from './schedule/runner.js';
+import type { ScheduleStore } from './schedule/store.js';
+import { STOCK_HELP } from './stocks/handler.js';
+import type { StockListStore } from './stocks/store.js';
+
+export type HelpTopic = 'overview' | 'stocks' | 'schedule' | 'notice';
+
+export const NOTICE_HELP = [
+  'A 股结构化数据与公告核实（建议向资讯助手提问，需本机已启动 AKTools）：',
+  '- 板块信息：`查询白酒概念板块成分股`、`查询半导体行业板块`',
+  '- 财报指标：`查 600519 2024 年报净利润`、`查宁德时代三季报营收`',
+  '- 所属行业：`查 002594 所属行业板块`',
+  '- 个股公告：`查贵州茅台最近公告`、`002277 最新公告`、`查 002277 2026-12-23 公告`（未入库标的卡片底部附一键「加入清单」按钮）',
+  '- 清单公告：`查清单里的公告`（默认按北京时间次日公告日核对并生成摘要）',
+].join('\n');
+
+const OVERVIEW_SECTIONS: HelpCardSection[] = [
+  {
+    title: '1. 智能问答与多机器人协同',
+    items: [
+      '群聊 `@机器人` 或负责人单聊直接提问，执行期间展示进度卡片并支持点击「终止执行」',
+      '向 CEO 助理发送复合问题（如「检索甲公司近期公告并分析影响」），可自动派发成员并汇总结果',
+    ],
+  },
+  {
+    title: '2. A 股数据、公告与联网资讯',
+    items: [
+      '板块/财报/行业：`查询白酒概念板块成分股`、`查 600519 2024 年报净利润`、`查 002594 所属行业`',
+      '公告核实：`查贵州茅台最近公告`、`查清单里的公告`（自动核对官方 PDF 并由 Claude 摘要）',
+      '联网背景检索：向资讯助手提问主营业务、行业新闻或海外市场公开资料',
+    ],
+  },
+  {
+    title: '3. 个人 A 股清单与快捷导入（向资讯助手发送）',
+    items: [
+      '交互管理：`/股票列表` 查看卡片并一键删除；`/股票添加 600519 000858` 或 `/股票添加 茅台、宁德时代`',
+      '自然语言：「把宁德时代、比亚迪加入清单」「从清单移除 000858」「查看我的股票清单」',
+      '截图与文件：私聊直发或群里 `@资讯助手` 附带/回复截图或 `.txt`/`.csv`/`.ebk` 文件，确认预览卡片后入库',
+      '一键加股：查询个股公告、财报或行业时，结果卡片底部会自动附带「加入清单」按钮',
+    ],
+  },
+  {
+    title: '4. 双时区定时任务（所有已启用机器人通用）',
+    items: [
+      '管理卡片：`/定时列表` 一键启用/暂停、立即执行或删除',
+      'A 股（北京时间）：`/定时添加 每天 20:00 公告` 或 `/定时添加 北京 0 20 * * 1-5 公告`',
+      '美股（美东时间，自动夏/冬令时）：`/定时添加 美东 工作日 09:00 私聊 检索 NVDA 盘前新闻`',
+    ],
+  },
+];
+
+function botRoleHint(bot: BotConfig): string {
+  if (bot.id === 'news-assistant') {
+    return '适合处理实时联网资讯、A 股数据/公告核实，以及个人股票清单与截图/文件导入；也支持 `/定时*` 任务管理。';
+  }
+  if (bot.id === 'ceo-assistant') {
+    return '团队负责人，适合需要「多角色分工 + 联合研判汇总」的复杂任务；若管理股票清单，请直接 `@资讯助手`。';
+  }
+  if (bot.id === 'stock-assistant') {
+    return '专注财务框架、估值逻辑与个股分析；若查询最新行情/公告或管理股票清单，请 `@资讯助手`。';
+  }
+  return '可进行日常对话问答，并支持 `/定时*` 定时任务管理。';
+}
+
+function formatHelpText(bot: BotConfig): string {
+  const lines = [
+    `Stock Agent OS 功能导航（当前机器人：${bot.id} · ${bot.role}）`,
+    botRoleHint(bot),
+    '',
+  ];
+  for (const section of OVERVIEW_SECTIONS) {
+    lines.push(section.title);
+    for (const item of section.items) lines.push(`- ${item}`);
+    lines.push('');
+  }
+  lines.push('查看子主题详览：`/帮助 股票`、`/帮助 定时`、`/帮助 公告`');
+  return lines.join('\n');
+}
+
+export function parseHelpTopic(text: string): HelpTopic | undefined {
+  const clean = text.trim();
+  const match = /^\/(?:help(?:\s+([\s\S]+))?|(?:帮助|功能)(?:\s*([\s\S]+))?)$/i.exec(clean);
+  if (!match) return undefined;
+  const arg = (match[1] ?? match[2] ?? '').trim().toLowerCase();
+  if (!arg) return 'overview';
+  if (/^(?:股票|清单|自选|导入|stock|stocks)$/i.test(arg)) return 'stocks';
+  if (/^(?:定时|任务|闹钟|schedule|cron)$/i.test(arg)) return 'schedule';
+  if (/^(?:公告|数据|财报|板块|行业|notice|notices|data)$/i.test(arg)) return 'notice';
+  return 'overview';
+}
+
+export async function handleHelpCommand(params: {
+  bot: BotConfig;
+  topic: HelpTopic;
+  showQuickButtons?: boolean;
+  respond: (text: string) => Promise<void>;
+  replyCard?: (card: CardJson) => Promise<string>;
+}): Promise<void> {
+  const { bot, topic, showQuickButtons = false, respond, replyCard } = params;
+  if (topic === 'stocks') {
+    await respond(STOCK_HELP);
+    return;
+  }
+  if (topic === 'schedule') {
+    await respond(SCHEDULE_HELP);
+    return;
+  }
+  if (topic === 'notice') {
+    await respond(NOTICE_HELP);
+    return;
+  }
+  if (replyCard) {
+    try {
+      await replyCard(buildHelpCard({
+        botId: bot.id,
+        botRole: bot.role,
+        botHint: botRoleHint(bot),
+        sections: OVERVIEW_SECTIONS,
+        showQuickButtons,
+      }));
+      return;
+    } catch {
+      console.warn('[飞书] 帮助卡片发送失败，改用文字回复');
+    }
+  }
+  await respond(formatHelpText(bot));
+}
+
+export async function handleHelpCardAction(params: {
+  action: CardAction;
+  ownerOpenId: string | undefined;
+  stocks: StockListStore;
+  scheduleStore: ScheduleStore;
+  scheduler: ScheduleRunner;
+}): Promise<CardActionResponse | undefined> {
+  const cardAction = params.action.value.action;
+  if (cardAction !== 'help_open_stocks' && cardAction !== 'help_open_schedules') {
+    return undefined;
+  }
+  if (!params.ownerOpenId || params.action.operatorOpenId !== params.ownerOpenId) {
+    return { toast: { type: 'error', content: '只有股票负责人可以查看清单或定时任务。' } };
+  }
+  if (cardAction === 'help_open_stocks') {
+    try {
+      const list = await params.stocks.list();
+      return {
+        toast: { type: 'success', content: `个人股票清单（${list.length} 只）` },
+        card: { type: 'raw', data: buildStockListCard(list) },
+      };
+    } catch (error) {
+      console.error(`[帮助卡片] 股票清单读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return { toast: { type: 'error', content: '股票清单读取失败，请检查清单文件。' } };
+    }
+  }
+  try {
+    const card = await buildScheduleListCardForStore(params.scheduleStore, params.scheduler);
+    return {
+      toast: { type: 'success', content: '已切换到定时任务列表' },
+      card: { type: 'raw', data: card },
+    };
+  } catch (error) {
+    console.error(`[帮助卡片] 定时任务读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+    return { toast: { type: 'error', content: '定时任务读取失败，请检查配置文件。' } };
+  }
+}

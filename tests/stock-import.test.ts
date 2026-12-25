@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { parseConfig } from '../src/app/config.js';
 import { buildProfileInvocation } from '../src/cli/runner.js';
+import { parseHelpTopic } from '../src/core/help.js';
 import type { AkQuery, AkResult, Stock, StockDataClient } from '../src/core/market/types.js';
 import type { Action } from '../src/core/protocol.js';
 import { StockDirectory } from '../src/core/stocks/directory.js';
@@ -837,4 +838,122 @@ test('screenshot OCR shares the 4-slot concurrency cap, StockDirectory honors Ab
   assert.match(largeCardText, /\.\.\.其余 5 只已包含在本次导入中/);
   assert.match(largeCardText, /等共 45 只/);
   assert.match(largeCardText, /其余 2 项重名未在此展开/);
+});
+
+test('unified /帮助 command supports overview cards, subtopics, plain-text fallback, and quick-jump buttons', async () => {
+  assert.equal(parseHelpTopic('/帮助'), 'overview');
+  assert.equal(parseHelpTopic('/HELP'), 'overview');
+  assert.equal(parseHelpTopic('/功能'), 'overview');
+  assert.equal(parseHelpTopic('/帮助 股票'), 'stocks');
+  assert.equal(parseHelpTopic('/帮助股票'), 'stocks');
+  assert.equal(parseHelpTopic('/帮助定时'), 'schedule');
+  assert.equal(parseHelpTopic('/help schedule'), 'schedule');
+  assert.equal(parseHelpTopic('/帮助 公告'), 'notice');
+  assert.equal(parseHelpTopic('/帮助 其他'), 'overview');
+  assert.equal(parseHelpTopic('/helper'), undefined);
+  assert.equal(parseHelpTopic('帮我查贵州茅台公告'), undefined);
+
+  const harness = await createTeamHarness();
+  try {
+    // 1. Works for non-owner on ceo-assistant without calling AI, and hides owner-only quick-jump buttons
+    await harness.team.handle('ceo-assistant', {
+      messageId: 'm_help_ceo_guest',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_guest',
+      text: '/help',
+    });
+    assert.equal(harness.aiCalls(), 0);
+    assert.equal(harness.sentCards.length, 1);
+    const guestHelpCardText = collectCardText(harness.sentCards[0]!.card);
+    assert.match(guestHelpCardText, /Stock Agent OS 功能导航 · ceo-assistant/);
+    assert.doesNotMatch(guestHelpCardText, /help_open_stocks|help_open_schedules/);
+
+    // 1b. Owner receives help card with quick-jump buttons
+    await harness.team.handle('ceo-assistant', {
+      messageId: 'm_help_ceo_owner',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      text: '/帮助',
+    });
+    assert.equal(harness.sentCards.length, 2);
+    const ownerHelpCardText = collectCardText(harness.sentCards[1]!.card);
+    assert.match(ownerHelpCardText, /help_open_stocks/);
+    assert.match(ownerHelpCardText, /help_open_schedules/);
+
+    // 2. Non-owner cannot use quick-jump card buttons directly via crafted callback
+    const nonOwnerJump = await harness.team.handleCardAction('ceo-assistant', {
+      operatorOpenId: 'ou_guest',
+      messageId: 'om_card_2',
+      value: { action: 'help_open_stocks' },
+    });
+    assert.equal(nonOwnerJump?.toast?.type, 'error');
+
+    // 3. Owner can jump from help card to stock list and schedule list cards cleanly
+    await new StockListStore(harness.storePath).add({ code: '600519', name: '贵州茅台' });
+    const stockJump = await harness.team.handleCardAction('news-assistant', {
+      operatorOpenId: 'ou_owner',
+      messageId: 'om_card_2',
+      value: { action: 'help_open_stocks' },
+    });
+    assert.equal(stockJump?.toast?.type, 'success');
+    assert.match(collectCardText(stockJump?.card?.data), /个人股票清单 · 共 1 只.*600519/);
+
+    const scheduleJump = await harness.team.handleCardAction('news-assistant', {
+      operatorOpenId: 'ou_owner',
+      messageId: 'om_card_2',
+      value: { action: 'help_open_schedules' },
+    });
+    assert.equal(scheduleJump?.toast?.type, 'success');
+    assert.match(collectCardText(scheduleJump?.card?.data), /定时任务列表/);
+
+    // 4. Subtopic commands return detailed help text without invoking AI
+    await harness.team.handle('news-assistant', {
+      messageId: 'm_help_stock',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      text: '/帮助 股票',
+    });
+    assert.match(harness.replies.at(-1) ?? '', /个人股票清单支持以下管理方式/);
+
+    await harness.team.handle('news-assistant', {
+      messageId: 'm_help_sched',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      text: '/帮助 定时',
+    });
+    assert.match(harness.replies.at(-1) ?? '', /定时任务命令用法/);
+
+    await harness.team.handle('news-assistant', {
+      messageId: 'm_help_notice',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      text: '/帮助 公告',
+    });
+    assert.match(harness.replies.at(-1) ?? '', /A 股结构化数据与公告核实/);
+
+    // 5. Plain-text fallback when cards port is unavailable
+    const plainReplies: string[] = [];
+    const plainTeam = new Team(
+      harness.config,
+      async () => { throw new Error('AI must not run'); },
+      async (_botId, _messageId, text) => { plainReplies.push(text); },
+    );
+    await plainTeam.handle('news-assistant', {
+      messageId: 'm_help_plain',
+      chatId: 'oc_grp',
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      text: '/帮助',
+    });
+    assert.match(plainReplies.at(-1) ?? '', /Stock Agent OS 功能导航/);
+    assert.match(plainReplies.at(-1) ?? '', /\/帮助 股票/);
+    assert.equal(harness.aiCalls(), 0);
+  } finally {
+    await rm(harness.root, { recursive: true, force: true });
+  }
 });

@@ -17,6 +17,7 @@ import { announcementOptions, isStockDataRequest, parseStockDataRequest, querySt
 import type { Stock, StockDataClient } from './market/types.js';
 import { renderNews, type SearchReport } from './news.js';
 import type { RunAi, TaskExecutionResult } from './protocol.js';
+import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { handleScheduleCardAction, handleScheduleCommand } from './schedule/handler.js';
 import { ScheduleRunner } from './schedule/runner.js';
 import { ScheduleStore, type ScheduleItem } from './schedule/store.js';
@@ -125,6 +126,17 @@ export class Team {
     }
     if (message.text.length > 12000) {
       await this.reply(botId, message.messageId, '问题过长，请控制在 12000 个字符以内。');
+      return;
+    }
+    const helpTopic = parseHelpTopic(message.text);
+    if (helpTopic) {
+      await handleHelpCommand({
+        bot,
+        topic: helpTopic,
+        showQuickButtons: Boolean(this.config.ownerOpenId && message.senderOpenId === this.config.ownerOpenId),
+        respond: text => this.reply(botId, message.messageId, text),
+        replyCard,
+      });
       return;
     }
     if (message.text.startsWith('/定时')) {
@@ -408,6 +420,15 @@ export class Team {
   }
 
   async handleCardAction(botId: string, action: CardAction): Promise<CardActionResponse | undefined> {
+    const helpResponse = await handleHelpCardAction({
+      action,
+      ownerOpenId: this.config.ownerOpenId,
+      stocks: this.stocks.store,
+      scheduleStore: this.scheduleStore,
+      scheduler: this.scheduler,
+    });
+    if (helpResponse) return helpResponse;
+
     const scheduleResponse = await handleScheduleCardAction(action, this.config.ownerOpenId, this.scheduleStore, this.scheduler);
     if (scheduleResponse) return scheduleResponse;
 
