@@ -7,7 +7,7 @@ const endpoints = z.enum([
   'stock_profile_cninfo', 'stock_board_industry_info_ths', 'stock_board_concept_info_ths',
   'stock_sector_spot', 'stock_sector_detail',
   'stock_zh_a_hist_em', 'stock_info_a_code_name', 'stock_individual_info_em',
-  'stock_fund_flow_individual_hist_em', 'stock_individual_notice_report',
+  'stock_fund_flow_individual_hist_em', 'stock_fund_flow_individual_ths', 'stock_individual_notice_report',
   'stock_board_industry_spot_em', 'stock_board_industry_name_em', 'stock_board_industry_cons_em',
   'stock_board_concept_spot_em', 'stock_board_concept_name_em', 'stock_board_concept_cons_em',
   'stock_balance_sheet_by_report_em', 'stock_profit_sheet_by_report_em',

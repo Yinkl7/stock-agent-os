@@ -32,8 +32,8 @@ export function buildProfileInvocation(cli: CliId, schemaPath: string, profile: 
   const addDirs = profile.mode === 'structured_json' ? (profile.addDirs ?? []) : [];
   const schema = profile.mode === 'structured_json' ? profile.jsonSchema : plain ? undefined : actionJsonSchema;
   const settingSources = profile.mode === 'plain_text' || profile.mode === 'structured_json'
-    ? (profile.settingSources ?? '')
-    : '';
+    ? (profile.settingSources ?? 'user')
+    : 'user';
   if (cli === 'claude') return {
     command: 'claude',
     args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']),

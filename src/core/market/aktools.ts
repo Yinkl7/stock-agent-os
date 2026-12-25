@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { boardResult } from './aktools-board.js';
 import { AkDirectoryCache, resolveDirectoryName, type DirectorySnapshot } from './aktools-directory.js';
+import { AkDailyFlowCache } from './aktools-flows.js';
 import { code, day, text } from './aktools-fields.js';
 import { AkHttp } from './aktools-http.js';
 import { onLimit, pivot, requireFields, type Read } from './aktools-shared.js';
 import { addNotices, orderedNotices } from './notice-slots.js';
-import { AkError, type AkQuery, type AkResult, type AkRow, type DateRange, type NoticeSlot, type RawRow, type Stock } from './types.js';
+import { AkError, type AkQuery, type AkResult, type AkRow, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock } from './types.js';
 
 export { collectNotices, noticeSchema } from './notice-slots.js';
 export type { AkQuery, AkResult, NoticeSlot } from './types.js';
@@ -190,12 +191,18 @@ type Options = { port?: number; timeoutMs?: number; now?: () => Date };
 export class AkTools {
   private readonly cooldown = new Map<string, number>();
   private readonly directoryCache = new AkDirectoryCache();
+  private readonly flowCache = new AkDailyFlowCache();
   constructor(private readonly options: Options = {}) {}
 
   async listStocks(signal?: AbortSignal): Promise<Stock[]> {
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     const snapshot = await this.directoryCache.load(port, timeoutMs, now, this.cooldown, signal);
     return snapshot.stocks;
+  }
+
+  async listDailyFlows(signal?: AbortSignal): Promise<DailyStockFlow[]> {
+    const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
+    return this.flowCache.load(port, timeoutMs, now, this.cooldown, signal);
   }
 
   async query(input: AkQuery, signal?: AbortSignal): Promise<AkResult[]> {

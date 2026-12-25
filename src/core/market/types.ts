@@ -2,6 +2,18 @@ export interface Stock { code: string; name: string }
 export interface StockTarget { code?: string; name: string }
 export type RawRow = Record<string, unknown>;
 
+export interface DailyStockFlow {
+  code: string;
+  name: string;
+  price: number;
+  changePct: number;
+  turnoverRate: number;
+  inflowYuan: number;
+  outflowYuan: number;
+  netFlowYuan: number;
+  amountYuan: number;
+}
+
 export class AkError extends Error {
   constructor(
     readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
@@ -55,4 +67,5 @@ export interface AkResult {
 export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
   listStocks?(signal?: AbortSignal): Promise<Stock[]>;
+  listDailyFlows?(signal?: AbortSignal): Promise<DailyStockFlow[]>;
 }

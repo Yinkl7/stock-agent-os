@@ -1,0 +1,192 @@
+import type { BotConfig } from '../../app/config.js';
+import type { AkResult, DailyStockFlow, StockDataClient } from '../market/types.js';
+import type { RunAi } from '../protocol.js';
+import type { StockListStore } from '../stocks/store.js';
+import {
+  buildStockReview,
+  extractQuoteBars,
+  renderWatchlistReviewData,
+  summarizeWatchlistReview,
+  type WatchlistReviewSummary,
+} from './metrics.js';
+
+const SHANGHAI_DATE = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
+const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票)/i;
+const COMMAND_PATTERN = /^\/(?:盘后|收盘|清单|自选股?)?复盘(?:\s+(?:一下|今日|今天))?$/u;
+const COLLOQUIAL_PATTERN = /^(?:(?:请|帮我|麻烦|给我)\s*)*(?:(?:做个|来个|来一份|来份|搞个)\s*)?(?:今日|今天)?\s*(?:盘后|收盘|自选股?|清单)?复盘(?:\s*(?:一下|吧|呀|吗))?[。！？!?]*$/u;
+const NATURAL_PATTERN = /(?:盘后复盘|收盘复盘|(?:自选股?|清单|持仓).{0,8}(?:复盘|收盘|盘后|涨跌|表现|资金流?)|(?:复盘|看看).{0,8}(?:自选股?|清单|持仓)(?:.{0,8}(?:今天|今日|盘后|收盘|涨跌|表现|资金|走势))?)/u;
+const PROMPT_ITEM_LIMIT = 40;
+
+export function isWatchlistReviewCommand(text: string): boolean {
+  return COMMAND_PATTERN.test(text.trim());
+}
+
+export function isWatchlistReviewRequest(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || EXCLUDED_PREFIX.test(trimmed)) return false;
+  if (trimmed.includes('公告')) return false;
+  if (/(?<!\d)\d{6}(?!\d)/.test(trimmed)) return false;
+  if (trimmed.startsWith('/')) return isWatchlistReviewCommand(trimmed);
+  return COLLOQUIAL_PATTERN.test(trimmed) || NATURAL_PATTERN.test(trimmed);
+}
+
+function selectPromptItems(summary: WatchlistReviewSummary, limit = PROMPT_ITEM_LIMIT) {
+  const eligible = summary.items.filter(item => item.source !== 'unavailable' && !item.stale);
+  if (eligible.length <= limit) {
+    return { items: eligible, omittedCount: 0 };
+  }
+  const pickedCodes = new Set<string>();
+  const pick = (list: typeof eligible) => {
+    for (const item of list) {
+      if (pickedCodes.size >= limit) break;
+      pickedCodes.add(item.code);
+    }
+  };
+  pick(eligible.slice(0, 15));
+  pick(eligible.slice(-15));
+  pick(eligible.filter(item => item.flags.length > 0));
+  pick(eligible);
+  return {
+    items: eligible.filter(item => pickedCodes.has(item.code)),
+    omittedCount: eligible.length - pickedCodes.size,
+  };
+}
+
+export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: WatchlistReviewSummary, now: number): string {
+  const { items: selectedItems, omittedCount } = selectPromptItems(summary, PROMPT_ITEM_LIMIT);
+  const compactItems = selectedItems.map(item => ({
+    code: item.code,
+    name: item.name,
+    source: item.source,
+    dataDate: item.dataDate,
+    price: item.price,
+    changePct: item.changePct !== undefined ? Number(item.changePct.toFixed(2)) : undefined,
+    change5dPct: item.change5dPct !== undefined ? Number(item.change5dPct.toFixed(2)) : undefined,
+    change20dPct: item.change20dPct !== undefined ? Number(item.change20dPct.toFixed(2)) : undefined,
+    turnoverRate: item.turnoverRate !== undefined ? Number(item.turnoverRate.toFixed(2)) : undefined,
+    volumeRatio5d: item.volumeRatio5d !== undefined ? Number(item.volumeRatio5d.toFixed(2)) : undefined,
+    netFlowYuan: item.netFlowYuan,
+    amountYuan: item.amountYuan,
+    flags: item.flags,
+  }));
+
+  const payload = {
+    reportDate: summary.reportDate,
+    thsAvailable: summary.thsAvailable,
+    quoteAvailable: summary.quoteAvailable,
+    total: summary.total,
+    covered: summary.covered,
+    staleCount: summary.staleItems.length,
+    omittedCount,
+    upCount: summary.upCount,
+    downCount: summary.downCount,
+    flatCount: summary.flatCount,
+    avgChangePct: summary.avgChangePct !== undefined ? Number(summary.avgChangePct.toFixed(2)) : undefined,
+    medianChangePct: summary.medianChangePct !== undefined ? Number(summary.medianChangePct.toFixed(2)) : undefined,
+    totalAmountYuan: summary.totalAmountYuan,
+    totalNetFlowYuan: summary.totalNetFlowYuan,
+    items: compactItems,
+  };
+
+  return [
+    '你运行在飞书问答服务中。不读取文件、不执行命令、不调用外部工具，也不依赖额外的外部检索报告。',
+    `你的身份是 ${bot.id}（${bot.role}），本次负责基于程序传入的确定性盘后指标写自选股复盘点评。`,
+    '以下 JSON 数据为本次从真实行情接口核对提取的唯一事实依据。请仅围绕这些量化事实分析，严禁编造任何未提供的新闻、公告、财报数字、价格预测或买卖指令，不作收益承诺。',
+    `生成时刻：${SHANGHAI_DATE.format(now)}（北京时间）。`,
+    '请直接撰写 200～350 个中文字符的「盘后复盘点评」，结构清晰、克制客观：',
+    '1. 整体强弱、涨跌结构与资金流向特征；',
+    '2. 点评 2～3 只重点领涨、领跌或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
+    '3. 给出下一交易日可跟踪的观察要点（量能、关键波动或需核查事项，不提供买卖建议）。',
+    '输出严格遵循 JSON schema，包含 action、text、targetBotId、instruction 四个字段。必须输出 action="reply"，targetBotId=""，instruction=""，并将点评正文放入 text。',
+    JSON.stringify(payload),
+  ].join('\n\n');
+}
+
+export async function runWatchlistReview(params: {
+  bot: BotConfig;
+  goal: string;
+  now: number;
+  stockStore: StockListStore;
+  stockData: StockDataClient;
+  runAi: RunAi;
+  signal: AbortSignal;
+  onProgress?: (detail: string) => void;
+}): Promise<{ status: 'success' | 'failed'; answer: string }> {
+  const { bot, goal, now, stockStore, stockData, runAi, signal, onProgress } = params;
+  signal.throwIfAborted();
+
+  const stocks = await stockStore.list().catch(() => undefined);
+  if (!stocks) {
+    return { status: 'failed', answer: '股票清单读取失败，请检查清单文件。' };
+  }
+  if (!stocks.length) {
+    return { status: 'success', answer: '当前个人股票清单为空，无法生成盘后复盘。请先向资讯助手发送 `/股票添加 贵州茅台 宁德时代` 或自选股截图导入后再试。' };
+  }
+
+  const today = SHANGHAI_DATE.format(now);
+  const fromDate = SHANGHAI_DATE.format(now - 45 * 86_400_000);
+
+  let flowMap = new Map<string, DailyStockFlow>();
+  let thsAvailable = false;
+  if (stockData.listDailyFlows) {
+    onProgress?.('正在拉取全市场当日资金流与收盘快照…');
+    try {
+      const flows = await stockData.listDailyFlows(signal);
+      flowMap = new Map(flows.map(flow => [flow.code, flow]));
+      thsAvailable = true;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      console.warn(`[盘后复盘] 同花顺资金流拉取失败，将降级使用历史日线：${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  }
+  signal.throwIfAborted();
+
+  onProgress?.(`正在拉取清单内 ${stocks.length} 只股票近 20 个交易日量价走势…`);
+  let quoteResults: AkResult[];
+  try {
+    quoteResults = await stockData.query({
+      kind: 'quote',
+      targets: stocks.map(stock => stock.code),
+      range: { from: fromDate, to: today },
+      adjust: 'qfq',
+    }, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    console.warn(`[盘后复盘] 历史日线查询失败：${error instanceof Error ? error.name : 'unknown'}`);
+    if (!thsAvailable) {
+      return { status: 'failed', answer: '自选股行情与资金数据获取失败，请检查 AKTools 服务是否已启动或稍后重试。' };
+    }
+    quoteResults = [];
+  }
+  signal.throwIfAborted();
+
+  const barsByCode = new Map(quoteResults.map(result => [result.code ?? result.target, extractQuoteBars(result)]));
+  const quoteAvailable = [...barsByCode.values()].some(bars => bars.length > 0);
+  const reviews = stocks.map(stock => buildStockReview(stock, flowMap.get(stock.code), barsByCode.get(stock.code) ?? [], today));
+  const summary = summarizeWatchlistReview(reviews, today, thsAvailable, quoteAvailable);
+
+  if (summary.covered === 0 && summary.staleItems.length === 0) {
+    return { status: 'failed', answer: '未能获取到清单内任何股票的行情数据，请检查 AKTools 服务状态或清单股票代码。' };
+  }
+
+  const dataSection = renderWatchlistReviewData(summary);
+  onProgress?.('正在生成股票助手复盘点评…');
+  try {
+    const aiResult = await runAi(bot, buildReviewPrompt(bot, summary, now), signal, now, goal);
+    signal.throwIfAborted();
+    if (aiResult.action === 'reply' && aiResult.text.trim()) {
+      return {
+        status: 'success',
+        answer: `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${aiResult.text.trim()}`,
+      };
+    }
+  } catch (error) {
+    if (signal.aborted) throw error;
+    console.warn(`[盘后复盘] AI 点评生成失败，已降级保留数据表：${error instanceof Error ? error.name : 'unknown'}`);
+  }
+
+  return {
+    status: 'success',
+    answer: `${dataSection}\n\n> 注：AI 复盘点评暂未生成，以上盘后数据已完整核对。`,
+  };
+}

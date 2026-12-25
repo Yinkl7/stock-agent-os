@@ -11,11 +11,12 @@ import {
 export const SCHEDULE_HELP = [
   '定时任务命令用法：',
   '- `/定时列表`：查看所有定时任务（附暂停/启用、立即执行、删除按钮）',
-  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|指令>`',
+  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|复盘|指令>`',
   '- `/定时开启 <id>` / `/定时关闭 <id>` / `/定时删除 <id>` / `/定时执行 <id>`',
   '',
   '示例（支持北京时间 A股 & 美东时间 美股，自动处理夏令时）：',
   '- `/定时添加 每天 20:00 公告`（默认北京时间、news-assistant、推送当前群）',
+  '- `/定时添加 工作日 15:30 复盘`（默认北京时间、stock-assistant、盘后推送自选股复盘日报）',
   '- `/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`',
   '- `/定时添加 北京 0 20 * * 1-5 公告`',
   '- `/定时添加 每 2 小时 公告`',
@@ -25,7 +26,7 @@ export interface ParsedScheduleAdd {
   timezone: ScheduleTimezone;
   expression: string;
   crons: string[];
-  taskType: 'list_announcements' | 'prompt';
+  taskType: 'list_announcements' | 'watchlist_review' | 'prompt';
   botId: string;
   name: string;
   prompt?: string;
@@ -172,6 +173,28 @@ export function parseScheduleAddCommand(
     };
   }
 
+  if (/^(?:清单|自选股?|盘后|收盘)?复盘$/.test(payload)) {
+    const botId = explicitBot ?? 'stock-assistant';
+    if (botId !== 'stock-assistant') {
+      return { ok: false, error: '盘后复盘定时任务目前仅支持由 stock-assistant 执行。' };
+    }
+    if (!bots.has(botId)) {
+      return { ok: false, error: '盘后复盘定时任务需要启用 stock-assistant 机器人。' };
+    }
+    return {
+      ok: true,
+      value: {
+        timezone,
+        expression: parsedSchedule.expression,
+        crons: parsedSchedule.crons,
+        taskType: 'watchlist_review',
+        botId,
+        name: explicitName || '盘后复盘',
+        target,
+      },
+    };
+  }
+
   const botId = explicitBot ?? defaultBotId;
   const fallbackName = Array.from(payload).slice(0, 24).join('');
   return {
@@ -189,6 +212,15 @@ export function parseScheduleAddCommand(
   };
 }
 
+export function formatScheduleTaskDescription(
+  item: Pick<ScheduleItem, 'taskType' | 'prompt'>,
+  style: 'short' | 'full' = 'full',
+): string {
+  if (item.taskType === 'list_announcements') return '清单公告';
+  if (item.taskType === 'watchlist_review') return '清单盘后复盘';
+  return style === 'short' ? (item.prompt ?? '') : `自定义指令（${item.prompt ?? ''}）`;
+}
+
 export function formatScheduleTextList(entries: ScheduleListEntry[]): string {
   if (!entries.length) return `暂无定时任务。\n\n${SCHEDULE_HELP}`;
   return [
@@ -196,7 +228,7 @@ export function formatScheduleTextList(entries: ScheduleListEntry[]): string {
     ...entries.map(({ item, running, nextRunText }) => {
       const status = running ? '执行中' : item.enabled ? '已启用' : '已暂停';
       const target = item.target.type === 'open_id' ? '私聊' : `群聊 ${item.target.id}`;
-      const kind = item.taskType === 'list_announcements' ? '清单公告' : item.prompt;
+      const kind = formatScheduleTaskDescription(item, 'short');
       return `- [${item.id}] ${item.name}（${status}）｜${timezoneLabel(item.timezone)} ${item.expression}｜${item.botId}｜${target}｜下次：${nextRunText}｜内容：${kind}`;
     }),
   ].join('\n');

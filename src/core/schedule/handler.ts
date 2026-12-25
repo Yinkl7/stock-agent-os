@@ -2,7 +2,7 @@ import type { BotConfig } from '../../app/config.js';
 import { buildScheduleListCard, type CardJson, type ScheduleCardEntry } from '../../im/card.js';
 import type { CardAction, CardActionResponse } from '../../im/feishu.js';
 import type { IncomingMessage } from '../../im/messages.js';
-import { formatScheduleTextList, parseScheduleAddCommand, SCHEDULE_HELP, type ScheduleListEntry } from './commands.js';
+import { formatScheduleTaskDescription, formatScheduleTextList, parseScheduleAddCommand, SCHEDULE_HELP, type ScheduleListEntry } from './commands.js';
 import type { ScheduleRunner } from './runner.js';
 import type { ScheduleItem, ScheduleStore } from './store.js';
 import { formatDateTimeInZone, formatNextRunDisplay, nextRunAt, timezoneLabel } from './time.js';
@@ -27,7 +27,7 @@ function toScheduleCardEntry(entry: ScheduleListEntry): ScheduleCardEntry {
     name: item.name,
     enabled: item.enabled,
     running,
-    taskDescription: item.taskType === 'list_announcements' ? '清单公告' : `自定义指令（${item.prompt ?? ''}）`,
+    taskDescription: formatScheduleTaskDescription(item, 'full'),
     botId: item.botId,
     targetLabel: item.target.type === 'open_id'
       ? '私聊负责人'
@@ -108,7 +108,7 @@ export async function handleScheduleCommand(params: {
       await runner.reload();
       const nextText = formatNextRunDisplay(nextRunAt(created.crons, created.timezone, new Date()), created.timezone);
       const targetText = created.target.type === 'open_id' ? '私聊负责人' : `当前群聊 (${created.target.id})`;
-      const typeText = created.taskType === 'list_announcements' ? '清单公告' : `自定义指令（${created.prompt}）`;
+      const typeText = formatScheduleTaskDescription(created, 'full');
       await respond([
         `已创建定时任务 ${created.id}：${created.name}`,
         `类型：${typeText}`,

@@ -18,6 +18,7 @@ config/schedules/
 !/tests/stock-data.test.ts
 !/tests/stock-data-team.test.ts
 !/tests/announcement-team.test.ts
+!/tests/watchlist-review.test.ts
 /docs/
 /.scratch/
 /.runtime/aktools/
