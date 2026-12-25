@@ -1,12 +1,12 @@
-import type { BotConfig } from './config.js';
-import type { IncomingMessage } from '../im/messages.js';
-import type { ScheduleItem } from './schedule-store.js';
+import type { BotConfig } from '../../app/config.js';
+import type { IncomingMessage } from '../../im/messages.js';
+import type { ScheduleItem } from './store.js';
 import {
   parseScheduleExpression,
   parseTimezoneToken,
   timezoneLabel,
   type ScheduleTimezone,
-} from './schedule-time.js';
+} from './time.js';
 
 export const SCHEDULE_HELP = [
   '定时任务命令用法：',

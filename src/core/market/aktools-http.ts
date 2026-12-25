@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AkError, type RawRow } from './types.js';
+export { AkError, type RawRow } from './types.js';
 
 const endpoints = z.enum([
   'stock_zh_a_hist_tx',
@@ -12,20 +14,12 @@ const endpoints = z.enum([
   'stock_cash_flow_sheet_by_report_em', 'stock_financial_analysis_indicator_em',
 ]);
 type Endpoint = z.infer<typeof endpoints>;
-export type RawRow = Record<string, unknown>;
 
 const detail = z.object({
   name: z.string(),
   rate_limit: z.string().nullish(),
   params: z.array(z.object({ name: z.string(), required: z.boolean() })),
 });
-
-export class AkError extends Error {
-  constructor(
-    readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
-    readonly httpStatus?: number,
-  ) { super(reason); }
-}
 
 // 每个批次只复用接口定义，数据缓存由 AKTools 负责。
 export class AkHttp {

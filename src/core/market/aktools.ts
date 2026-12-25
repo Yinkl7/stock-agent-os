@@ -1,14 +1,13 @@
 import { z } from 'zod';
-import { AkError, AkHttp, type RawRow } from './aktools-http.js';
-import type { Stock } from './stocks.js';
-
+import { AkHttp } from './aktools-http.js';
 import { code, day, text } from './aktools-fields.js';
-import { addNotices, orderedNotices, type NoticeSlot } from './announcements/candidates.js';
-export { collectNotices, noticeSchema, type NoticeSlot } from './announcements/candidates.js';
+import { AkError, type AkQuery, type AkResult, type AkRow, type DateRange, type NoticeSlot, type RawRow, type Stock } from './types.js';
+import { addNotices, orderedNotices } from '../announcements/candidates.js';
+export { collectNotices, noticeSchema } from '../announcements/candidates.js';
+export type { AkQuery, AkResult, NoticeSlot } from './types.js';
 
 const targets = z.array(text.refine(s => code.safeParse(s).success || /^[*A-Za-z\p{Script=Han}][*A-Za-z0-9\p{Script=Han} -]*$/u.test(s) && /\p{Script=Han}/u.test(s))).min(1);
 const dates = z.strictObject({ from: z.iso.date(), to: z.iso.date() }).refine(d => d.from <= d.to);
-type Range = z.infer<typeof dates>;
 const maxRows = 500;
 const sheets = {
   profit: { endpoint: 'stock_profit_sheet_by_report_em', fields: ['OPERATE_INCOME', 'NETPROFIT', 'PARENT_NETPROFIT'] },
@@ -31,22 +30,6 @@ const querySchema = z.discriminatedUnion('kind', [
   }).refine(q => !q.fields || q.fields.every(key => sheets[q.sheet].fields.some(field => key === field))),
   z.strictObject({ kind: z.literal('quote'), targets, range: dates.optional(), adjust: z.enum(['', 'qfq', 'hfq']).optional() }),
 ]);
-export type AkQuery = z.infer<typeof querySchema>;
-type Row = Record<string, number | string>;
-export interface AkResult {
-  target: string;
-  code?: string;
-  name?: string;
-  candidates?: Stock[];
-  fetchedAt: string;
-  sources: string[];
-  unavailableFields?: string[];
-  rows: Row[];
-  noticeSlots?: NoticeSlot[];
-  status: 'success' | 'empty' | 'ambiguous' | 'unmatched' | 'missing_fields' | 'upstream_error' | 'truncated';
-  reason?: AkError['reason'];
-  httpStatus?: number;
-}
 
 function requireFields<T>(schema: z.ZodType<T>, raw: unknown): T {
   const result = schema.safeParse(raw);
@@ -54,17 +37,17 @@ function requireFields<T>(schema: z.ZodType<T>, raw: unknown): T {
   return result.data;
 }
 
-function dated(rows: RawRow[], key: string, range: Range) {
+function dated(rows: RawRow[], key: string, range: DateRange) {
   return rows.map(row => ({ row, date: requireFields(day, row[key]) }))
     .filter(({ date }) => date >= range.from && date <= range.to)
     .sort((a, b) => b.date.localeCompare(a.date));
 }
-function bounds(range: Range) {
+function bounds(range: DateRange) {
   return { start_date: range.from.replaceAll('-', ''), end_date: range.to.replaceAll('-', '') };
 }
 
 // 最新数据按不重叠的日期窗口向前补取；显式日期区间只请求一次。
-function* windows(range: Range | undefined, today: string, days: number): Generator<Range> {
+function* windows(range: DateRange | undefined, today: string, days: number): Generator<DateRange> {
   if (range) {
     yield range;
     return;
@@ -96,7 +79,7 @@ async function onLimit<T>(primary: () => Promise<T>, alternate: () => Promise<T>
   }
 }
 
-async function daily(read: Read, symbol: string, range: Range, adjust = '') {
+async function daily(read: Read, symbol: string, range: DateRange, adjust = '') {
   const params = { adjust, ...bounds(range) };
   return onLimit<{ schema: typeof basicBar | typeof bar; rows: { date: string; row: RawRow }[] }>(
     async () => {
@@ -129,7 +112,7 @@ function pivot(rows: RawRow[]) {
 }
 
 type BoardQuery = Extract<AkQuery, { kind: 'board' }>;
-async function thsBoard(read: Read, { category, symbol }: BoardQuery): Promise<Row[]> {
+async function thsBoard(read: Read, { category, symbol }: BoardQuery): Promise<AkRow[]> {
   const rows = await read(`stock_board_${category}_info_ths`, { symbol });
   if (!rows.length) return [];
   const values = pivot(rows.map(row => ({ item: row.项目, value: row.值 })));
@@ -145,7 +128,7 @@ async function thsBoard(read: Read, { category, symbol }: BoardQuery): Promise<R
   }];
 }
 
-async function board(read: Read, query: BoardQuery): Promise<Row[]> {
+async function board(read: Read, query: BoardQuery): Promise<AkRow[]> {
   const { category, view, symbol } = query;
   if (view === 'members') {
     const rows = await read(`stock_board_${category}_cons_em`, { symbol });
@@ -187,7 +170,7 @@ function market(symbol: string) {
   return 'sz';
 }
 
-async function report(read: Read, query: Extract<AkQuery, { kind: 'report' }>, symbol: string, today: string): Promise<Row[]> {
+async function report(read: Read, query: Extract<AkQuery, { kind: 'report' }>, symbol: string, today: string): Promise<AkRow[]> {
   const { sheet, period } = query;
   const exchange = market(symbol).toUpperCase();
   const params: Record<string, string> = sheet === 'metrics' ? { symbol: symbol + '.' + exchange, indicator: '按报告期' } : { symbol: exchange + symbol };
@@ -198,7 +181,7 @@ async function report(read: Read, query: Extract<AkQuery, { kind: 'report' }>, s
   for (const { row, date } of dated(rows, 'REPORT_DATE', { from: '1990-01-01', to: today })) {
     if (end && end !== date) continue;
     if (requireFields(code, row.SECURITY_CODE) !== symbol) throw new AkError('contract');
-    const selected: Row = { REPORT_DATE: date };
+    const selected: AkRow = { REPORT_DATE: date };
     if (sheet !== 'metrics') {
       const notice = requireFields(day, row.NOTICE_DATE);
       if (notice > today) continue;
@@ -226,7 +209,7 @@ async function notices(read: Read, query: Extract<AkQuery, { kind: 'notices' }>,
 const netFlow = z.object({ '主力净流入-净额': z.number(), '主力净流入-净占比': z.number() });
 async function funds(read: Read, query: Extract<AkQuery, { kind: 'flow' }>, symbol: string, today: string) {
   const range = query.range ?? { from: today, to: today };
-  const rows: Row[] = [];
+  const rows: AkRow[] = [];
   let truncated = false;
   if (query.measure !== 'turnover') {
     const raw = await read('stock_fund_flow_individual_hist_em', { symbol, market: market(symbol) });
@@ -249,7 +232,7 @@ async function funds(read: Read, query: Extract<AkQuery, { kind: 'flow' }>, symb
   return { rows, truncated };
 }
 
-async function lookup(read: Read, query: Exclude<AkQuery, { kind: 'flow' | 'board' | 'notices' }>, symbol: string, today: string): Promise<Row[]> {
+async function lookup(read: Read, query: Exclude<AkQuery, { kind: 'flow' | 'board' | 'notices' }>, symbol: string, today: string): Promise<AkRow[]> {
   if (query.kind === 'industry') {
     const info = await onLimit(async () => {
       const rows = await read('stock_individual_info_em', { symbol });

@@ -31,6 +31,10 @@ export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementCo
   schedulePath?: string;
 };
 
+export function botCanWebSearch(bot: { id: string; enabled?: boolean; defaultCli?: string }): boolean {
+  return bot.id === 'news-assistant' && bot.enabled !== false && bot.defaultCli === 'claude';
+}
+
 export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirectory = process.cwd()): Config {
   const parsed = configSchema.parse(input);
   const ids = new Set<string>();

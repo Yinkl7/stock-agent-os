@@ -1,4 +1,4 @@
-import type { AkQuery } from '../aktools.js';
+import type { AkQuery } from '../market/types.js';
 
 export type AnnouncementQuery = Extract<AkQuery, { kind: 'notices' }>;
 export interface AnnouncementArticle {

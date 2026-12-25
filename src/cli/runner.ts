@@ -4,20 +4,44 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import type { BotConfig, CliId } from '../core/config.js';
+import type { BotConfig, CliId } from '../app/config.js';
 import { collectEvidence, isSearchCall } from './search.js';
 import { localRequest, renderNews, verifyNews } from '../core/news.js';
 import { actionJsonSchema, parseAction, type Action, type AiResult } from '../core/protocol.js';
 
+export type CliProfile =
+  | { mode: 'action' }
+  | { mode: 'news_search' }
+  | { mode: 'plain_text'; settingSources?: string; retryOnEmpty?: boolean }
+  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; settingSources?: string };
+
+export function resolveCliProfile(profileOrBotId?: CliProfile | string): CliProfile {
+  if (profileOrBotId && typeof profileOrBotId === 'object') return profileOrBotId;
+  if (profileOrBotId === 'news-assistant') return { mode: 'news_search' };
+  if (profileOrBotId === 'announcement-summarizer') {
+    return { mode: 'plain_text', settingSources: 'user', retryOnEmpty: true };
+  }
+  return { mode: 'action' };
+}
+
 export interface Invocation { command: string; args: string[] }
-export function buildInvocation(cli: CliId, schemaPath: string, botId?: string): Invocation {
-  const search = botId === 'news-assistant';
-  const summary = botId === 'announcement-summarizer';
+export function buildProfileInvocation(cli: CliId, schemaPath: string, profile: CliProfile): Invocation {
+  const search = profile.mode === 'news_search';
+  const plain = profile.mode === 'plain_text';
+  const tools = search
+    ? ['WebSearch', 'mcp__deepseek_reader__deepseek_web_search', 'mcp__deepseek_reader__deepseek_read_url']
+    : profile.mode === 'structured_json'
+      ? (profile.tools ?? [])
+      : [];
+  const schema = profile.mode === 'structured_json' ? profile.jsonSchema : plain ? undefined : actionJsonSchema;
+  const settingSources = profile.mode === 'plain_text' || profile.mode === 'structured_json'
+    ? (profile.settingSources ?? '')
+    : '';
   if (cli === 'claude') return {
     command: 'claude',
     args: ['-p', '--output-format', ...(search ? ['stream-json', '--verbose'] : ['json']),
-      ...(summary ? [] : ['--json-schema', JSON.stringify(actionJsonSchema)]),
-      '--tools', search ? 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url' : '', ...(search ? ['--allowedTools', 'WebSearch,mcp__deepseek_reader__deepseek_web_search,mcp__deepseek_reader__deepseek_read_url'] : []),
+      ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
+      '--tools', tools.join(','), ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
       '--strict-mcp-config', '--mcp-config', JSON.stringify(search ? { mcpServers: { deepseek_reader: {
         command: process.execPath,
         args: [
@@ -25,7 +49,7 @@ export function buildInvocation(cli: CliId, schemaPath: string, botId?: string):
           fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './deepseek-reader-mcp.ts' : './deepseek-reader-mcp.js', import.meta.url)),
         ],
       } } } : { mcpServers: {} }),
-      '--setting-sources', summary ? 'user' : '', '--settings', '{"disableAllHooks":true}',
+      '--setting-sources', settingSources, '--settings', '{"disableAllHooks":true}',
       '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk'],
   };
   return {
@@ -37,6 +61,9 @@ export function buildInvocation(cli: CliId, schemaPath: string, botId?: string):
       '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
       '--output-schema', schemaPath, '-'],
   };
+}
+export function buildInvocation(cli: CliId, schemaPath: string, botId?: string): Invocation {
+  return buildProfileInvocation(cli, schemaPath, resolveCliProfile(botId));
 }
 export function childEnvironment(env: NodeJS.ProcessEnv, credentialNames: string[]): NodeJS.ProcessEnv {
   const result = { ...env };
@@ -182,27 +209,35 @@ function classifyOutput(output: string): { category: string; subtype: string; de
 
 export function createRunner(timeoutMs: number, credentialNames: string[], signal?: AbortSignal, invocationFactory: typeof buildInvocation = buildInvocation) {
   const env = childEnvironment(process.env, credentialNames);
-  return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal, receivedAt = Date.now(), goal = prompt): Promise<AiResult> => {
+  return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal, receivedAt = Date.now(), goal = prompt, explicitProfile?: CliProfile): Promise<AiResult> => {
     const directory = await mkdtemp(join(tmpdir(), 'stock-agent-'));
     try {
+      const profile = resolveCliProfile(explicitProfile ?? (bot.enabled ? bot.id : undefined));
       const schemaPath = join(directory, 'action.schema.json');
-      await writeFile(schemaPath, JSON.stringify(actionJsonSchema), { mode: 0o600 });
+      const schema = profile.mode === 'structured_json' ? profile.jsonSchema : actionJsonSchema;
+      await writeFile(schemaPath, JSON.stringify(schema), { mode: 0o600 });
       const combinedSignal = signal && taskSignal ? AbortSignal.any([signal, taskSignal])
         : taskSignal ?? signal;
-      const news = bot.enabled && bot.defaultCli === 'claude' && bot.id === 'news-assistant';
+      const news = bot.defaultCli === 'claude' && profile.mode === 'news_search';
       let searchedAt: number | undefined;
       const observe = (line: string) => {
         if (searchedAt === undefined && line.trim() && isSearchCall(line)) searchedAt = Date.now();
       };
-      const invocation = invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
-      const summary = bot.enabled && bot.defaultCli === 'claude' && bot.id === 'announcement-summarizer';
+      const invocation = explicitProfile && invocationFactory === buildInvocation
+        ? buildProfileInvocation(bot.defaultCli, schemaPath, explicitProfile)
+        : invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
+      const plainRetry = bot.defaultCli === 'claude' && profile.mode === 'plain_text' && !!profile.retryOnEmpty;
       const deadline = Date.now() + timeoutMs;
       const output = await runProcess(invocation, prompt, bot.workspace, env, timeoutMs, combinedSignal, news ? observe : undefined);
       try {
         if (news) return decodeNews(output, goal, receivedAt, searchedAt ?? Date.now());
-        if (summary) {
+        if (profile.mode === 'plain_text') {
           const reply = decodeAnnouncement(output);
           if (reply) return reply;
+          if (!plainRetry) throw new Error('empty plain text');
+        } else if (profile.mode === 'structured_json') {
+          const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
+          return { action: 'reply', text: JSON.stringify(envelope.structured_output), targetBotId: '', instruction: '' };
         } else {
           return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
         }

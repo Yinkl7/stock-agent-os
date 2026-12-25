@@ -1,6 +1,6 @@
-import type { AkResult } from '../aktools.js';
+import type { AkResult, StockDataClient } from '../market/types.js';
 import { selectNotices } from './candidates.js';
-import { stockChoices, type StockDataClient } from '../stock-data.js';
+import { stockChoices } from '../market/stock-data.js';
 import type { AnnouncementReader, AnnouncementReadResult } from './reader.js';
 import type { AnnouncementArticle, AnnouncementQuery } from './types.js';
 import { articleEntry, candidateFailure, invalidNotice, progressCounts, queryHeader, unreadableNotice } from './render.js';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerStockData, parseStockDataRequest } from '../src/core/stock-data.js';
+import { answerStockData, parseStockDataRequest } from '../src/core/market/stock-data.js';
 
 const success = (target: string, rows: Record<string, string | number>[]) => ({
   target,

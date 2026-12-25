@@ -3,13 +3,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseConfig } from '../src/core/config.js';
+import { parseConfig } from '../src/app/config.js';
 import { Team, type RunAi } from '../src/core/team.js';
 import type { SearchReport } from '../src/core/news.js';
-import { StockListStore } from '../src/core/stocks.js';
+import { StockListStore } from '../src/core/stocks/store.js';
 import type { Action } from '../src/core/protocol.js';
-import type { AkQuery, AkResult } from '../src/core/aktools.js';
-import type { StockDataClient } from '../src/core/stock-data.js';
+import type { AkQuery, AkResult, StockDataClient } from '../src/core/market/types.js';
 
 async function createHarness(ownerOpenId = 'ou_owner', runAi?: RunAi, stockData?: StockDataClient) {
   const root = await mkdtemp(join(tmpdir(), 'stock-list-'));

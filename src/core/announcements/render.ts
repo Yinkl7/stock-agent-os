@@ -1,5 +1,4 @@
-import type { AkResult } from '../aktools.js';
-import type { Notice, NoticeSlot } from './candidates.js';
+import type { AkResult, Notice, NoticeSlot } from '../market/types.js';
 import { AnnouncementReadError, type AnnouncementArticle, type AnnouncementQuery } from './types.js';
 
 function candidateUrl(value: string, code: string): string | undefined {

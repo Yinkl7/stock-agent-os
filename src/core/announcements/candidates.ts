@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import { code, day, text } from '../aktools-fields.js';
-import type { RawRow } from '../aktools-http.js';
-import type { AkResult } from '../aktools.js';
+import { code, day, text } from '../market/aktools-fields.js';
+import type { AkResult, Notice, NoticeSlot, RawRow } from '../market/types.js';
 import type { AnnouncementQuery } from './types.js';
 
 type Range = NonNullable<AnnouncementQuery['range']>;
@@ -11,10 +10,7 @@ export const noticeSchema = z.object({
 });
 
 const noticeFields = noticeSchema.keyof().options;
-export type Notice = z.infer<typeof noticeSchema>;
-export type NoticeSlot =
-  | { kind: 'valid'; row: Notice }
-  | { kind: 'invalid'; row: Partial<Notice>; reason: 'missing_fields' | 'contract'; fields: string[] };
+export type { Notice, NoticeSlot } from '../market/types.js';
 
 function noticeSlot(raw: RawRow, symbol: string | undefined): NoticeSlot {
   const parsed = noticeSchema.safeParse(raw);

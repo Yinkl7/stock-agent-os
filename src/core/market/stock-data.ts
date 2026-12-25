@@ -1,8 +1,5 @@
-import type { AkQuery, AkResult } from './aktools.js';
-
-export interface StockDataClient {
-  query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
-}
+import type { AkQuery, AkResult, StockDataClient } from './types.js';
+export type { StockDataClient } from './types.js';
 
 const date = /(?<!\d)(?:(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)|(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?)/gu;
 const ignoredNames = new Set(['最近', '最新', '今天', '今日', '昨天', '昨日', '历史', '行情', '股票', '数据', '财报', '公告', '年报', '季报', '利润', '净利润', '板块', '成分股', '成员', '名单', '信息']);

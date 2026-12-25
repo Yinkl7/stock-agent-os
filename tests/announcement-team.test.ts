@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { parseConfig } from '../src/core/config.js';
+import { parseConfig } from '../src/app/config.js';
 import { Team } from '../src/core/team.js';
 import { buildInvocation, createRunner } from '../src/cli/runner.js';
 import type { CardJson } from '../src/im/card.js';
-import type { AkQuery, AkResult } from '../src/core/aktools.js';
-import { AnnouncementReader, answerAnnouncements } from '../src/core/announcements.js';
+import type { AkQuery, AkResult } from '../src/core/market/types.js';
+import { AnnouncementReader, answerAnnouncements } from '../src/core/announcements/index.js';
 
 const candidate: AkResult = {
   target: '600519', code: '600519', name: '贵州茅台',

@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseConfig } from '../src/core/config.js';
+import { parseConfig } from '../src/app/config.js';
 import { Team } from '../src/core/team.js';
-import type { AkQuery, AkResult } from '../src/core/aktools.js';
+import type { AkQuery, AkResult } from '../src/core/market/types.js';
 
 function config() {
   return parseConfig({

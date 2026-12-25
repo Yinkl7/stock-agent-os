@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { AkTools } from '../src/core/aktools.js';
-import { answerAnnouncements } from '../src/core/announcements.js';
+import { AkTools } from '../src/core/market/aktools.js';
+import { answerAnnouncements } from '../src/core/announcements/index.js';
 
 const history = 'stock_zh_a_hist_em';
 const tencent = 'stock_zh_a_hist_tx';

@@ -2,8 +2,8 @@ import { config as loadEnv } from 'dotenv';
 import { mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './core/config.js';
-import { startTeam } from './core/startup.js';
+import { loadConfig } from './app/config.js';
+import { startTeam } from './app/startup.js';
 import { createRunner } from './cli/runner.js';
 import { startFeishuBot } from './im/feishu.js';
 

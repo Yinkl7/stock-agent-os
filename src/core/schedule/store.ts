@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { z } from 'zod';
-import { parseScheduleExpression, type ScheduleTimezone } from './schedule-time.js';
+import { JsonStore } from '../storage/json-store.js';
+import { parseScheduleExpression, type ScheduleTimezone } from './time.js';
 
 export const MAX_SCHEDULES = 30;
-
 export type ScheduleTaskType = 'list_announcements' | 'prompt';
 export type ScheduleRunStatus = 'success' | 'failed' | 'cancelled' | 'skipped';
 
@@ -60,65 +58,35 @@ export interface NewScheduleInput {
 }
 
 export class ScheduleStore {
-  private queue = Promise.resolve();
+  private readonly store: JsonStore<ScheduleItem[]>;
 
-  constructor(private readonly filePath: string) {}
-
-  private async serialized<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation, operation);
-    this.queue = result.then(() => undefined, () => undefined);
-    return result;
-  }
-
-  private async readIfExists(): Promise<ScheduleItem[]> {
-    let text: string;
-    try {
-      text = await readFile(this.filePath, 'utf8');
-    } catch (error) {
-      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
-        return [];
-      }
-      throw error;
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      throw new Error('定时任务配置文件格式无效');
-    }
-    const parsed = scheduleListSchema.safeParse(value);
-    if (!parsed.success || new Set(parsed.data.map(item => item.id)).size !== parsed.data.length) {
-      throw new Error('定时任务配置文件格式无效');
-    }
-    return parsed.data;
-  }
-
-  private async write(items: ScheduleItem[]): Promise<void> {
-    await mkdir(dirname(this.filePath), { recursive: true });
-    const tmpPath = `${this.filePath}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(tmpPath, JSON.stringify(items, null, 2) + '\n', 'utf8');
-      await rename(tmpPath, this.filePath);
-    } catch (error) {
-      await rm(tmpPath, { force: true }).catch(() => {});
-      throw error;
-    }
-  }
-
-  list(): Promise<ScheduleItem[]> {
-    return this.serialized(() => this.readIfExists());
-  }
-
-  get(id: string): Promise<ScheduleItem | undefined> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
-      return items.find(item => item.id === id.trim());
+  constructor(filePath: string) {
+    this.store = new JsonStore<ScheduleItem[]>({
+      filePath,
+      createIfMissing: false,
+      emptyValue: [],
+      invalidFormatMessage: '定时任务配置文件格式无效',
+      parse(value) {
+        const parsed = scheduleListSchema.parse(value);
+        if (new Set(parsed.map(item => item.id)).size !== parsed.length) {
+          throw new Error('duplicate schedule id');
+        }
+        return parsed;
+      },
     });
   }
 
+  list(): Promise<ScheduleItem[]> {
+    return this.store.read();
+  }
+
+  async get(id: string): Promise<ScheduleItem | undefined> {
+    const items = await this.store.read();
+    return items.find(item => item.id === id.trim());
+  }
+
   add(input: NewScheduleInput): Promise<ScheduleItem> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
+    return this.store.update(items => {
       if (items.length >= MAX_SCHEDULES) {
         throw new Error(`定时任务数量已达上限（${MAX_SCHEDULES} 个），请先删除不需要的任务。`);
       }
@@ -138,60 +106,56 @@ export class ScheduleStore {
         target: input.target,
         createdAt: new Date().toISOString(),
       });
-      await this.write([...items, item]);
-      return item;
+      return { next: [...items, item], result: item };
     });
   }
 
   remove(id: string): Promise<ScheduleItem | undefined> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
+    return this.store.update(items => {
       const index = items.findIndex(item => item.id === id.trim());
-      if (index < 0) return undefined;
-      const [removed] = items.splice(index, 1);
-      await this.write(items);
-      return removed;
+      if (index < 0) return { result: undefined };
+      const next = items.slice();
+      const [removed] = next.splice(index, 1);
+      return { next, result: removed };
     });
   }
 
   setEnabled(id: string, enabled: boolean): Promise<ScheduleItem | undefined> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
+    return this.store.update(items => {
       const index = items.findIndex(item => item.id === id.trim());
-      if (index < 0) return undefined;
+      if (index < 0) return { result: undefined };
+      const next = items.slice();
       const updated = { ...items[index]!, enabled };
-      items[index] = updated;
-      await this.write(items);
-      return updated;
+      next[index] = updated;
+      return { next, result: updated };
     });
   }
 
   toggle(id: string): Promise<ScheduleItem | undefined> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
+    return this.store.update(items => {
       const index = items.findIndex(item => item.id === id.trim());
-      if (index < 0) return undefined;
+      if (index < 0) return { result: undefined };
+      const next = items.slice();
       const updated = { ...items[index]!, enabled: !items[index]!.enabled };
-      items[index] = updated;
-      await this.write(items);
-      return updated;
+      next[index] = updated;
+      return { next, result: updated };
     });
   }
 
   recordRun(id: string, status: ScheduleRunStatus, ranAt: Date, summary?: string): Promise<void> {
-    return this.serialized(async () => {
-      const items = await this.readIfExists();
+    return this.store.update(items => {
       const index = items.findIndex(item => item.id === id.trim());
-      if (index < 0) return;
+      if (index < 0) return { result: undefined };
       const { lastSummary: _prev, ...rest } = items[index]!;
       const trimmedSummary = summary ? summary.trim().slice(0, 200) : undefined;
-      items[index] = {
+      const next = items.slice();
+      next[index] = {
         ...rest,
         lastRunAt: ranAt.toISOString(),
         lastStatus: status,
         ...(trimmedSummary ? { lastSummary: trimmedSummary } : {}),
       };
-      await this.write(items);
+      return { next, result: undefined };
     });
   }
 }

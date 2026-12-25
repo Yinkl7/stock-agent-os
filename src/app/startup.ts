@@ -1,6 +1,6 @@
 import type { Config } from './config.js';
 import type { FeishuBot, OnCardAction, OnMessage } from '../im/feishu.js';
-import { Team, type RunAi } from './team.js';
+import { Team, type RunAi } from '../core/team.js';
 
 type Connect = (appId: string, appSecret: string, handler: OnMessage, onCardAction?: OnCardAction) => Promise<FeishuBot>;
 export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void }> {
@@ -54,6 +54,6 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
     return { close };
   } catch {
     close();
-    throw new Error(`机器人 ${startingId} 启动失败，请检查工作目录、网络、应用凭证、机器人能力与长连接配置。暂不使用的机器人请在 bots.json 中设置 enabled=false。`);
+    throw new Error(`机器人 ${startingId} 启动失败，请检查工作目录、网络、应用凭证、机器人能力和长连接配置。暂不使用的机器人请在 bots.json 中设置 enabled=false。`);
   }
 }

@@ -1,6 +1,3 @@
-import type { ScheduleItem } from '../core/schedule-store.js';
-import { formatDateTimeInZone, timezoneLabel } from '../core/schedule-time.js';
-
 export type CardJson = Record<string, unknown>;
 export type TaskCardStatus = 'running' | 'success' | 'failed' | 'cancelled';
 
@@ -99,17 +96,17 @@ export function buildAnswerContinuationCard(title: string, part: number, total: 
 }
 
 export interface ScheduleCardEntry {
-  item: ScheduleItem;
-  nextRunText: string;
+  id: string;
+  name: string;
+  enabled: boolean;
   running: boolean;
+  taskDescription: string;
+  botId: string;
+  targetLabel: string;
+  scheduleRule: string;
+  nextRunText: string;
+  lastRunText?: string;
 }
-
-const runStatusText: Record<NonNullable<ScheduleItem['lastStatus']>, string> = {
-  success: '成功',
-  failed: '失败',
-  cancelled: '已取消',
-  skipped: '已跳过',
-};
 
 export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: string): CardJson {
   const elements: Record<string, unknown>[] = [];
@@ -129,25 +126,16 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
     });
   } else {
     entries.forEach((entry, index) => {
-      const { item, nextRunText, running } = entry;
-      const statusText = running ? '执行中' : item.enabled ? '已启用' : '已暂停';
-      const typeText = item.taskType === 'list_announcements'
-        ? '清单公告'
-        : `自定义指令（${escapeFeishuMarkdown(item.prompt ?? '')}）`;
-      const targetText = item.target.type === 'open_id'
-        ? '私聊负责人'
-        : `群聊 (${item.target.id.length > 10 ? '...' + item.target.id.slice(-6) : item.target.id})`;
+      const statusText = entry.running ? '执行中' : entry.enabled ? '已启用' : '已暂停';
       const lines = [
-        `**${escapeFeishuMarkdown(item.name)}** · \`${item.id}\` · **${statusText}**`,
-        `类型：${typeText}`,
-        `执行机器人：\`${item.botId}\` ｜ 推送目标：${targetText}`,
-        `规则：${timezoneLabel(item.timezone)} · \`${escapeFeishuMarkdown(item.expression)}\``,
-        `下次触发：${nextRunText}`,
+        `**${escapeFeishuMarkdown(entry.name)}** · \`${entry.id}\` · **${statusText}**`,
+        `类型：${escapeFeishuMarkdown(entry.taskDescription)}`,
+        `执行机器人：\`${entry.botId}\` ｜ 推送目标：${escapeFeishuMarkdown(entry.targetLabel)}`,
+        `规则：${escapeFeishuMarkdown(entry.scheduleRule)}`,
+        `下次触发：${entry.nextRunText}`,
       ];
-      if (item.lastRunAt && item.lastStatus) {
-        const lastAt = formatDateTimeInZone(new Date(item.lastRunAt), item.timezone);
-        const summary = item.lastSummary ? `（${escapeFeishuMarkdown(item.lastSummary)}）` : '';
-        lines.push(`上次执行：${lastAt} · ${runStatusText[item.lastStatus]}${summary}`);
+      if (entry.lastRunText) {
+        lines.push(`上次执行：${escapeFeishuMarkdown(entry.lastRunText)}`);
       }
       elements.push({ tag: 'markdown', content: lines.join('\n') });
       elements.push({
@@ -160,9 +148,9 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
             width: 'auto',
             elements: [{
               tag: 'button',
-              text: { tag: 'plain_text', content: item.enabled ? '暂停' : '启用' },
-              type: item.enabled ? 'default' : 'primary',
-              behaviors: [{ type: 'callback', value: { action: 'schedule_toggle', scheduleId: item.id } }],
+              text: { tag: 'plain_text', content: entry.enabled ? '暂停' : '启用' },
+              type: entry.enabled ? 'default' : 'primary',
+              behaviors: [{ type: 'callback', value: { action: 'schedule_toggle', scheduleId: entry.id } }],
             }],
           },
           {
@@ -172,7 +160,7 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
               tag: 'button',
               text: { tag: 'plain_text', content: '立即执行' },
               type: 'default',
-              behaviors: [{ type: 'callback', value: { action: 'schedule_run', scheduleId: item.id } }],
+              behaviors: [{ type: 'callback', value: { action: 'schedule_run', scheduleId: entry.id } }],
             }],
           },
           {
@@ -182,7 +170,7 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
               tag: 'button',
               text: { tag: 'plain_text', content: '删除' },
               type: 'danger',
-              behaviors: [{ type: 'callback', value: { action: 'schedule_delete', scheduleId: item.id } }],
+              behaviors: [{ type: 'callback', value: { action: 'schedule_delete', scheduleId: entry.id } }],
             }],
           },
         ],

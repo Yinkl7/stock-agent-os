@@ -1,5 +1,5 @@
-import type { ScheduleItem, ScheduleRunStatus, ScheduleStore } from './schedule-store.js';
-import { nextRunAt } from './schedule-time.js';
+import type { ScheduleItem, ScheduleRunStatus, ScheduleStore } from './store.js';
+import { nextRunAt } from './time.js';
 
 export interface ScheduleExecutionResult {
   status: ScheduleRunStatus;
