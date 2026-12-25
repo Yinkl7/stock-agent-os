@@ -10,7 +10,7 @@ import type {
   StockDisambiguateDraft,
   StockImportDraftStore,
   StockImportPreviewDraft,
-} from './import.js';
+} from './draft-store.js';
 import type { StockListStore } from './store.js';
 
 export function toPreviewCard(draft: StockImportPreviewDraft, notice?: string): CardJson {

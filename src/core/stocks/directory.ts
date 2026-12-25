@@ -1,4 +1,5 @@
 import type { Stock, StockDataClient } from '../market/types.js';
+import { raceWithAbort } from '../utils/abort.js';
 
 export type RawStockToken =
   | { kind: 'pair'; code: string; name: string }
@@ -25,19 +26,6 @@ export function normalizeStockName(value: string): string {
   const halfwidth = value.replace(/[\uFF01-\uFF5E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
     .replace(/\u3000/g, ' ');
   return halfwidth.replace(/\s+/g, '').toLowerCase();
-}
-
-function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
-      error => { signal.removeEventListener('abort', onAbort); reject(error); },
-    );
-  });
 }
 
 export class StockDirectory {

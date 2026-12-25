@@ -1,10 +1,8 @@
-import type { ScheduleItem, ScheduleRunStatus, ScheduleStore } from './store.js';
+import type { TaskExecutionResult } from '../protocol.js';
+import type { ScheduleItem, ScheduleStore } from './store.js';
 import { nextRunAt } from './time.js';
 
-export interface ScheduleExecutionResult {
-  status: ScheduleRunStatus;
-  summary?: string;
-}
+export type ScheduleExecutionResult = TaskExecutionResult;
 
 export interface ScheduleRunnerOptions {
   now?: () => Date;

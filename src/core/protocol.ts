@@ -1,8 +1,19 @@
 import { z } from 'zod';
 import type { BotConfig } from '../app/config.js';
 import { botCanWebSearch } from '../app/config.js';
-import type { CliProfile } from '../cli/runner.js';
 import { localTime, type SearchReport } from './news.js';
+
+export type CliProfile =
+  | { mode: 'action' }
+  | { mode: 'news_search' }
+  | { mode: 'plain_text'; settingSources?: string; retryOnEmpty?: boolean }
+  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; addDirs?: string[]; settingSources?: string };
+
+export type TaskExecutionStatus = 'success' | 'failed' | 'cancelled' | 'skipped';
+export interface TaskExecutionResult {
+  status: TaskExecutionStatus;
+  summary?: string;
+}
 
 // 同一份 schema 同时约束 CLI 结构化输出和本地指令校验。
 export const actionJsonSchema = {

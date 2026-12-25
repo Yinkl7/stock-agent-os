@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { TaskExecutionStatus } from '../protocol.js';
 import { JsonStore } from '../storage/json-store.js';
 import { parseScheduleExpression, type ScheduleTimezone } from './time.js';
 
 export const MAX_SCHEDULES = 30;
 export type ScheduleTaskType = 'list_announcements' | 'prompt';
-export type ScheduleRunStatus = 'success' | 'failed' | 'cancelled' | 'skipped';
+export type ScheduleRunStatus = TaskExecutionStatus;
 
 const scheduleTargetSchema = z.strictObject({
   type: z.enum(['chat_id', 'open_id']),

@@ -20,6 +20,7 @@ export async function get(url: URL, init?: RequestInit): Promise<Response> {
     });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
+    await response.body?.cancel?.().catch(() => {});
     if (!location || redirect === 3) throw new AnnouncementReadError('official_source_unavailable');
     current = new URL(location, current);
     if (!officialUrl(current)) throw new AnnouncementReadError('official_source_unavailable');
@@ -36,7 +37,10 @@ export async function metadata(response: Response): Promise<unknown> {
 }
 
 export async function responseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
-  if (!response.ok) throw new AnnouncementReadError('official_source_unavailable');
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new AnnouncementReadError('official_source_unavailable');
+  }
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) throw new AnnouncementReadError('body_unavailable');
   if (!response.body) throw new AnnouncementReadError('body_unavailable');

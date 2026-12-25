@@ -7,13 +7,9 @@ import { z } from 'zod';
 import type { BotConfig, CliId } from '../app/config.js';
 import { collectEvidence, isSearchCall } from './search.js';
 import { localRequest, renderNews, verifyNews } from '../core/news.js';
-import { actionJsonSchema, parseAction, type Action, type AiResult } from '../core/protocol.js';
+import { actionJsonSchema, parseAction, type Action, type AiResult, type CliProfile } from '../core/protocol.js';
 
-export type CliProfile =
-  | { mode: 'action' }
-  | { mode: 'news_search' }
-  | { mode: 'plain_text'; settingSources?: string; retryOnEmpty?: boolean }
-  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; addDirs?: string[]; settingSources?: string };
+export type { CliProfile } from '../core/protocol.js';
 
 export function resolveCliProfile(profileOrBotId?: CliProfile | string): CliProfile {
   if (profileOrBotId && typeof profileOrBotId === 'object') return profileOrBotId;

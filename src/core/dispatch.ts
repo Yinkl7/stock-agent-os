@@ -1,7 +1,6 @@
 import type { BotConfig } from '../app/config.js';
 import { jointAnswer, needsSearch, renderNews, type SearchReport } from './news.js';
-import { buildPrompt, type Action, type Report, type RunAi } from './protocol.js';
-import type { ScheduleExecutionResult } from './schedule/runner.js';
+import { buildPrompt, type Action, type Report, type RunAi, type TaskExecutionResult } from './protocol.js';
 
 export interface DispatchContext {
   taskId: string;
@@ -22,7 +21,7 @@ export interface DispatchContext {
   onSearch: (search: SearchReport) => void;
 }
 
-export async function runDispatchLoop(ctx: DispatchContext): Promise<ScheduleExecutionResult> {
+export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecutionResult> {
   const { taskId, bot, leader, bots, enabledBots, maxDispatches, goal, now, signal, useCard, runAi, finish, updateProgress, sendText, setStage, onSearch } = ctx;
   const botId = bot.id;
   const reports: Report[] = [];

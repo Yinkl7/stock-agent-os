@@ -31,14 +31,21 @@ function normalizeUrl(value: string): string {
   return url.toString();
 }
 
+function validateDeepSeekEndpoint(options: DeepSeekReadOptions, label: string): URL {
+  if (!options.apiKey || !options.baseUrl) throw new Error(`DeepSeek ${label}配置不可用`);
+  const base = new URL(options.baseUrl);
+  if (base.protocol !== 'https:' || base.hostname !== 'api.deepseek.com' || base.username || base.password) {
+    throw new Error('DeepSeek API 地址无效');
+  }
+  return new URL('v1/messages', options.baseUrl.replace(/\/$/, '') + '/');
+}
+
 export async function searchDeepSeekWeb(query: string, options: DeepSeekReadOptions): Promise<DeepSeekSearchReport> {
   const normalizedQuery = query.trim();
   if (!normalizedQuery || normalizedQuery.length > 2000) throw new Error('搜索内容长度无效');
-  if (!options.apiKey || !options.baseUrl) throw new Error('DeepSeek 搜索配置不可用');
-  const base = new URL(options.baseUrl);
-  if (base.protocol !== 'https:' || base.hostname !== 'api.deepseek.com' || base.username || base.password) throw new Error('DeepSeek API 地址无效');
+  const endpoint = validateDeepSeekEndpoint(options, '搜索');
 
-  const response = await (options.fetcher ?? fetch)(new URL('v1/messages', options.baseUrl.replace(/\/$/, '')+'/'), {
+  const response = await (options.fetcher ?? fetch)(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': options.apiKey },
     body: JSON.stringify({
@@ -50,7 +57,10 @@ export async function searchDeepSeekWeb(query: string, options: DeepSeekReadOpti
     }),
     signal: AbortSignal.timeout(90_000),
   });
-  if (!response.ok) throw new Error(`DeepSeek 搜索请求失败（HTTP ${response.status}）`);
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error(`DeepSeek 搜索请求失败（HTTP ${response.status}）`);
+  }
   const body = responseSchema.parse(await response.json());
   const unique = new Map<string, DeepSeekSearchResult>();
   for (const block of body.content) {
@@ -75,11 +85,9 @@ export async function searchDeepSeekWeb(query: string, options: DeepSeekReadOpti
 export async function readDeepSeekUrls(urls: string[], options: DeepSeekReadOptions): Promise<DeepSeekReadReport> {
   const requested = [...new Set(urls.map(normalizeUrl))];
   if (requested.length < 1 || requested.length > 10) throw new Error('一次需提供 1 到 10 个不同的 HTTP(S) 链接');
-  if (!options.apiKey || !options.baseUrl) throw new Error('DeepSeek 阅读配置不可用');
-  const base = new URL(options.baseUrl);
-  if (base.protocol !== 'https:' || base.hostname !== 'api.deepseek.com' || base.username || base.password) throw new Error('DeepSeek API 地址无效');
+  const endpoint = validateDeepSeekEndpoint(options, '阅读');
 
-  const response = await (options.fetcher ?? fetch)(new URL('v1/messages', options.baseUrl.replace(/\/$/, '')+'/'), {
+  const response = await (options.fetcher ?? fetch)(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': options.apiKey },
     body: JSON.stringify({
@@ -91,7 +99,10 @@ export async function readDeepSeekUrls(urls: string[], options: DeepSeekReadOpti
     }),
     signal: AbortSignal.timeout(90_000),
   });
-  if (!response.ok) throw new Error(`DeepSeek 阅读请求失败（HTTP ${response.status}）`);
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error(`DeepSeek 阅读请求失败（HTTP ${response.status}）`);
+  }
   const body = responseSchema.parse(await response.json());
   const calls = new Map<string, string>();
   const results = new Map<string, z.infer<typeof serverResult>>();
