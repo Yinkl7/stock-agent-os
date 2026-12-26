@@ -99,6 +99,7 @@ bash scripts/aktools/health.sh
 - 支持快捷周期与标准 5 位 Cron（最短间隔 5 分钟）：
   - `/定时添加 每天 20:00 公告`（默认北京时间、`news-assistant`，按清单次日公告规则推送当前群）
   - `/定时添加 工作日 15:30 复盘`（默认北京时间、`stock-assistant`，盘后自动推送自选股复盘日报）
+  - `/定时添加 美东 工作日 20:00 私聊 美股日报`（美东时间、`news-assistant`，拉取美股行情 + 联网 10 件大事，归档 `reports/us-daily/` 并推送简报）
   - `/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`（美东时间、私聊推送给 `OWNER_OPEN_ID`）
   - `/定时添加 北京 0 20 * * 1-5 公告`
   - `/定时添加 每 2 小时 --bot ceo-assistant --name 巡检 分析关注标的动态`
@@ -117,6 +118,7 @@ bash scripts/aktools/health.sh
 - **文件批量导入**：发送 `.txt`、`.csv` 或通达信/同花顺 `.ebk` 文件（自动识别 UTF-8 与 GBK/GB18030，兼容 7 位市场前缀代码与 Excel 引号格式），同样经预览卡片确认后入库。
 - **查询结果一键加入**：通过卡片查询个股公告、财报或所属行业时，若标的为未在清单中的 A 股，卡片底部会自动附带「加入清单」按钮。
 - **自选股盘后复盘**：向股票助手发送 `/复盘`（或「盘后复盘」），自动整合本机 AKTools 同花顺当日资金流与近 20 日量价走势并生成复盘点评；配合 `/定时添加 工作日 15:30 复盘` 可自动推送日报。
+- **美股每日简报**：向资讯助手发送 `/美股日报`（或配 `/定时添加 美东 工作日 20:00 私聊 美股日报`），整合本机 AKTools 美股指数/板块/科技股行情与联网 10 件大事检索（默认调用 `agy` CLI 并在结束后自动清理临时会话，也可切回 `claude`），保存完整日报与台账至 `reports/us-daily/` 并推送精华简报。
 - **飞书额外权限（资讯助手推荐开启）**：单聊直发图片/文件需 `im:message.p2p_msg:readonly`，下载截图/文件需 `im:resource`，群里回复/引用历史图片或文件消息需 `im:message:readonly`。
 
 ## 安全与限制
@@ -174,6 +176,7 @@ pnpm run typecheck
 | `teamLeader` | 唯一有权派发任务的已启用机器人 id |
 | `maxDispatches` | 一个用户任务内允许的总派发次数，默认 3，可设置为 1–8 |
 | `cliTimeoutMs` | 每次 CLI 调用的超时毫秒数，默认 120000，可设置为 1000–600000 |
+| `usReportCli` | 美股日报联网检索 CLI，可选 `agy`（默认，完成后自动清理临时对话）或 `claude` |
 | `bots[].id` | 唯一角色标识，以小写字母或数字开头，可包含连字符和下划线 |
 | `bots[].enabled` | 是否启用，默认 true。停用角色不读取其凭证 |
 | `bots[].appIdEnv` / `appSecretEnv` | 本地环境变量名称 |
@@ -193,3 +196,11 @@ pnpm run typecheck
 ```
 
 其中 `sender_open_id` 就是发送者的 Open ID。机器人启动后，在群里真实 @ 任一已启用机器人并发送消息，终端会打印这一行。`mentioned_current_bot=true` 表示本条事件确实 @ 了当前连接的机器人。消息正文不会写入这条诊断日志。
+
+由于飞书的 `open_id` 按应用（App ID）隔离，同一个人在不同机器人下对应不同的 `open_id`，建议在 `.env` 中按机器人分别配置：
+
+- `FEISHU_CEO_ASSISTANT_OWNER_OPEN_ID`
+- `FEISHU_STOCK_ASSISTANT_OWNER_OPEN_ID`
+- `FEISHU_NEWS_ASSISTANT_OWNER_OPEN_ID`
+
+未单独配置时自动回退读取通用 `OWNER_OPEN_ID`（或在 `config/bots.json` 通过 `ownerOpenIdEnv` 指定自定义环境变量名）。

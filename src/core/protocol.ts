@@ -7,7 +7,16 @@ export type CliProfile =
   | { mode: 'action' }
   | { mode: 'news_search' }
   | { mode: 'plain_text'; settingSources?: string; retryOnEmpty?: boolean }
-  | { mode: 'structured_json'; jsonSchema: Record<string, unknown>; tools?: string[]; addDirs?: string[]; settingSources?: string };
+  | {
+    mode: 'structured_json';
+    jsonSchema: Record<string, unknown>;
+    cli?: 'claude' | 'agy';
+    effort?: 'low' | 'medium' | 'high';
+    cleanupSession?: boolean;
+    tools?: string[];
+    addDirs?: string[];
+    settingSources?: string;
+  };
 
 export type TaskExecutionStatus = 'success' | 'failed' | 'cancelled' | 'skipped';
 export interface TaskExecutionResult {

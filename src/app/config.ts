@@ -9,6 +9,7 @@ const botSchema = z.strictObject({
   enabled: z.boolean().default(true),
   appIdEnv: envName,
   appSecretEnv: envName,
+  ownerOpenIdEnv: envName.optional(),
   defaultCli: z.enum(['claude', 'codex']),
   workspace: z.string().trim().min(1),
   role: z.string().trim().min(1).max(1000),
@@ -19,17 +20,24 @@ const configSchema = z.strictObject({
   maxDispatches: z.number().int().min(1).max(8).default(3),
   announcementConcurrency: z.number().int().min(1).max(3).default(2),
   cliTimeoutMs: z.number().int().min(1000).max(600000).default(120000),
+  usReportCli: z.enum(['agy', 'claude']).default('agy'),
   bots: z.array(botSchema).min(1).max(20),
 });
 export type CliId = 'claude' | 'codex';
-export type BotConfig = z.infer<typeof botSchema> & { appId: string; appSecret: string };
-export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementConcurrency'> & {
+export type BotConfig = z.infer<typeof botSchema> & { appId: string; appSecret: string; ownerOpenId?: string };
+export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementConcurrency' | 'usReportCli'> & {
   announcementConcurrency?: number;
+  usReportCli?: 'agy' | 'claude';
   bots: BotConfig[];
   ownerOpenId?: string;
   stockListPath?: string;
   schedulePath?: string;
+  usReportDir?: string;
 };
+
+export function defaultBotOwnerEnvName(botId: string): string {
+  return `FEISHU_${botId.toUpperCase().replaceAll('-', '_')}_OWNER_OPEN_ID`;
+}
 
 export function botCanWebSearch(bot: { id: string; enabled?: boolean; defaultCli?: string }): boolean {
   return bot.id === 'news-assistant' && bot.enabled !== false && bot.defaultCli === 'claude';
@@ -54,7 +62,15 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     if (!/^cli_[0-9a-fA-F]{16}$/.test(appId)) throw new Error(`App ID 格式无效，请检查 ${bot.appIdEnv}`);
     if (apps.has(appId)) throw new Error('启用的机器人 App ID 重复');
     apps.add(appId);
-    bots.push({ ...bot, appId, appSecret, workspace: resolve(baseDirectory, bot.workspace) });
+    const ownerEnvName = bot.ownerOpenIdEnv ?? defaultBotOwnerEnvName(bot.id);
+    const ownerOpenId = env[ownerEnvName]?.trim() || env.OWNER_OPEN_ID?.trim() || undefined;
+    bots.push({
+      ...bot,
+      appId,
+      appSecret,
+      ...(ownerOpenId ? { ownerOpenId } : {}),
+      workspace: resolve(baseDirectory, bot.workspace),
+    });
   }
   if (!bots.some(bot => bot.id === parsed.teamLeader)) throw new Error('teamLeader 必须指向已启用的机器人');
   return {
@@ -63,6 +79,7 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     ownerOpenId: env.OWNER_OPEN_ID?.trim() || undefined,
     stockListPath: resolve(baseDirectory, 'config/stocks/owner.json'),
     schedulePath: resolve(baseDirectory, 'config/schedules/owner.json'),
+    usReportDir: resolve(baseDirectory, 'reports/us-daily'),
   };
 }
 

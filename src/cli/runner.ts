@@ -21,6 +21,25 @@ export function resolveCliProfile(profileOrBotId?: CliProfile | string): CliProf
 }
 
 export interface Invocation { command: string; args: string[] }
+
+export function buildAgyInvocation(
+  schemaPath: string,
+  prompt: string,
+  effort: 'low' | 'medium' | 'high' = 'low',
+): Invocation {
+  return {
+    command: 'agy',
+    args: [
+      '--output-format', 'json',
+      '--disable-slash-commands',
+      '--sandbox',
+      '--effort', effort,
+      '--json-schema', schemaPath,
+      `--print=${prompt}`,
+    ],
+  };
+}
+
 export function buildProfileInvocation(cli: CliId, schemaPath: string, profile: CliProfile): Invocation {
   const search = profile.mode === 'news_search';
   const plain = profile.mode === 'plain_text';
@@ -73,6 +92,45 @@ export function childEnvironment(env: NodeJS.ProcessEnv, credentialNames: string
 export function decodeClaude(output: string): Action {
   const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
   return parseAction(envelope.structured_output);
+}
+export function decodeAgyStructured(output: string): { action: Action; conversationId?: string } {
+  const envelope = z.object({
+    status: z.literal('SUCCESS'),
+    conversation_id: z.string().optional(),
+    structured_output: z.unknown().refine(value => value !== undefined, 'missing structured_output'),
+  }).parse(JSON.parse(output));
+  return {
+    action: {
+      action: 'reply',
+      text: JSON.stringify(envelope.structured_output),
+      targetBotId: '',
+      instruction: '',
+    },
+    conversationId: envelope.conversation_id,
+  };
+}
+function extractAgyConversationId(output: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(output);
+    if (typeof parsed === 'object' && parsed !== null && 'conversation_id' in parsed && typeof parsed.conversation_id === 'string') {
+      return /^[a-f0-9-]{8,64}$/i.test(parsed.conversation_id) ? parsed.conversation_id : undefined;
+    }
+  } catch { /* 忽略非 JSON 输出 */ }
+  return undefined;
+}
+async function cleanupAgyConversation(conversationId: string, cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
+  if (!/^[a-f0-9-]{8,64}$/i.test(conversationId)) return;
+  try {
+    await runProcess(
+      { command: 'agy', args: ['conversations', 'clean', '--yes', conversationId] },
+      '',
+      cwd,
+      env,
+      15_000,
+    );
+  } catch (error) {
+    console.warn(`[CLI] agy 临时会话清理失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+  }
 }
 function decodeAnnouncement(output: string): Action | undefined {
   const envelope = z.object({ type: z.literal('result'), subtype: z.literal('success'),
@@ -165,7 +223,11 @@ export function runProcess(invocation: Invocation, input: string, cwd: string, e
       if (failure) reject(failure);
       else if (code !== 0) {
         const diagnostic = classifyOutput(output);
-        reject(new Error(`AI CLI 异常退出，退出码 ${code} stderr_category=${classifyStderr(stderr)} output_category=${diagnostic.category} output_subtype=${diagnostic.subtype} output_detail=${diagnostic.detail}`));
+        const conversationId = extractAgyConversationId(output);
+        reject(Object.assign(
+          new Error(`AI CLI 异常退出，退出码 ${code} stderr_category=${classifyStderr(stderr)} output_category=${diagnostic.category} output_subtype=${diagnostic.subtype} output_detail=${diagnostic.detail}`),
+          conversationId ? { conversationId } : {},
+        ));
       }
       else resolve(output);
     });
@@ -205,10 +267,25 @@ function classifyOutput(output: string): { category: string; subtype: string; de
   return { category, subtype: 'unavailable', detail: category === 'empty' ? 'no_result_text' : category };
 }
 
-export function createRunner(timeoutMs: number, credentialNames: string[], signal?: AbortSignal, invocationFactory: typeof buildInvocation = buildInvocation) {
+export interface CreateRunnerOptions {
+  buildAgy?: typeof buildAgyInvocation;
+  cleanupAgy?: (conversationId: string, cwd: string, env: NodeJS.ProcessEnv) => Promise<void>;
+}
+
+export function createRunner(
+  timeoutMs: number,
+  credentialNames: string[],
+  signal?: AbortSignal,
+  invocationFactory: typeof buildInvocation = buildInvocation,
+  options?: CreateRunnerOptions,
+) {
   const env = childEnvironment(process.env, credentialNames);
   return async (bot: BotConfig, prompt: string, taskSignal?: AbortSignal, receivedAt = Date.now(), goal = prompt, explicitProfile?: CliProfile): Promise<AiResult> => {
     const directory = await mkdtemp(join(tmpdir(), 'stock-agent-'));
+    let rawOutput = '';
+    let agyCleanupNeeded = false;
+    let decodedConversationId: string | undefined;
+    let failedConversationId: string | undefined;
     try {
       const profile = resolveCliProfile(explicitProfile ?? (bot.enabled ? bot.id : undefined));
       const schemaPath = join(directory, 'action.schema.json');
@@ -216,25 +293,55 @@ export function createRunner(timeoutMs: number, credentialNames: string[], signa
       await writeFile(schemaPath, JSON.stringify(schema), { mode: 0o600 });
       const combinedSignal = signal && taskSignal ? AbortSignal.any([signal, taskSignal])
         : taskSignal ?? signal;
-      const news = bot.defaultCli === 'claude' && profile.mode === 'news_search';
+      const isAgyStructured = profile.mode === 'structured_json' && profile.cli === 'agy';
+      agyCleanupNeeded = isAgyStructured && !!profile.cleanupSession;
+      const news = !isAgyStructured && bot.defaultCli === 'claude' && profile.mode === 'news_search';
       let searchedAt: number | undefined;
       const observe = (line: string) => {
         if (searchedAt === undefined && line.trim() && isSearchCall(line)) searchedAt = Date.now();
       };
-      const invocation = explicitProfile && invocationFactory === buildInvocation
-        ? buildProfileInvocation(bot.defaultCli, schemaPath, explicitProfile)
-        : invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
-      const plainRetry = bot.defaultCli === 'claude' && profile.mode === 'plain_text' && !!profile.retryOnEmpty;
+      const invocation = isAgyStructured
+        ? (options?.buildAgy ?? buildAgyInvocation)(schemaPath, prompt, profile.effort)
+        : explicitProfile && invocationFactory === buildInvocation
+          ? buildProfileInvocation(bot.defaultCli, schemaPath, explicitProfile)
+          : invocationFactory(bot.defaultCli, schemaPath, bot.enabled ? bot.id : undefined);
+      const plainRetry = !isAgyStructured && bot.defaultCli === 'claude' && profile.mode === 'plain_text' && !!profile.retryOnEmpty;
       const deadline = Date.now() + timeoutMs;
-      const output = await runProcess(invocation, prompt, bot.workspace, env, timeoutMs, combinedSignal, news ? observe : undefined);
+      let output: string;
       try {
+        output = await runProcess(
+          invocation,
+          isAgyStructured ? '' : prompt,
+          bot.workspace,
+          env,
+          timeoutMs,
+          combinedSignal,
+          news ? observe : undefined,
+        );
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'conversationId' in error && typeof error.conversationId === 'string') {
+          failedConversationId = error.conversationId;
+        }
+        throw error;
+      }
+      rawOutput = output;
+      try {
+        if (isAgyStructured) {
+          const decoded = decodeAgyStructured(output);
+          decodedConversationId = decoded.conversationId;
+          return decoded.action;
+        }
         if (news) return decodeNews(output, goal, receivedAt, searchedAt ?? Date.now());
         if (profile.mode === 'plain_text') {
           const reply = decodeAnnouncement(output);
           if (reply) return reply;
           if (!plainRetry) throw new Error('empty plain text');
         } else if (profile.mode === 'structured_json') {
-          const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
+          const envelope = z.object({
+            type: z.literal('result'),
+            is_error: z.literal(false),
+            structured_output: z.unknown().refine(value => value !== undefined, 'missing structured_output'),
+          }).parse(JSON.parse(output));
           return { action: 'reply', text: JSON.stringify(envelope.structured_output), targetBotId: '', instruction: '' };
         } else {
           return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
@@ -250,6 +357,14 @@ export function createRunner(timeoutMs: number, credentialNames: string[], signa
         if (reply) return reply;
       } catch { /* 与其他 CLI 解码错误统一处理 */ }
       throw new Error('AI 返回的结果格式无效，请重试或检查 CLI 版本');
-    } finally { await rm(directory, { recursive: true, force: true }); }
+    } finally {
+      if (agyCleanupNeeded) {
+        const conversationId = decodedConversationId ?? failedConversationId ?? extractAgyConversationId(rawOutput);
+        if (conversationId) {
+          await (options?.cleanupAgy ?? cleanupAgyConversation)(conversationId, bot.workspace, env);
+        }
+      }
+      await rm(directory, { recursive: true, force: true });
+    }
   };
 }

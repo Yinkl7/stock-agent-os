@@ -1,4 +1,4 @@
-import type { BotConfig } from '../../app/config.js';
+import { defaultBotOwnerEnvName, type BotConfig } from '../../app/config.js';
 import type { IncomingMessage } from '../../im/messages.js';
 import type { ScheduleItem } from './store.js';
 import {
@@ -11,12 +11,13 @@ import {
 export const SCHEDULE_HELP = [
   '定时任务命令用法：',
   '- `/定时列表`：查看所有定时任务（附暂停/启用、立即执行、删除按钮）',
-  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|复盘|指令>`',
+  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|复盘|美股日报|指令>`',
   '- `/定时开启 <id>` / `/定时关闭 <id>` / `/定时删除 <id>` / `/定时执行 <id>`',
   '',
   '示例（支持北京时间 A股 & 美东时间 美股，自动处理夏令时）：',
   '- `/定时添加 每天 20:00 公告`（默认北京时间、news-assistant、推送当前群）',
   '- `/定时添加 工作日 15:30 复盘`（默认北京时间、stock-assistant、盘后推送自选股复盘日报）',
+  '- `/定时添加 美东 工作日 20:00 私聊 美股日报`（美东时间、news-assistant、本地归档并推送美股每日简报）',
   '- `/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`',
   '- `/定时添加 北京 0 20 * * 1-5 公告`',
   '- `/定时添加 每 2 小时 公告`',
@@ -26,7 +27,7 @@ export interface ParsedScheduleAdd {
   timezone: ScheduleTimezone;
   expression: string;
   crons: string[];
-  taskType: 'list_announcements' | 'watchlist_review' | 'prompt';
+  taskType: 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'prompt';
   botId: string;
   name: string;
   prompt?: string;
@@ -150,7 +151,19 @@ export function parseScheduleAddCommand(
     return { ok: false, error: `未找到已启用的机器人：${explicitBot}` };
   }
 
-  const target = dm ? { type: 'open_id' as const, id: ownerOpenId } : { type: 'chat_id' as const, id: message.chatId };
+  const resolveTargetForBot = (
+    targetBotId: string,
+  ): { ok: true; target: ParsedScheduleAdd['target'] } | { ok: false; error: string } => {
+    if (!dm) return { ok: true, target: { type: 'chat_id', id: message.chatId } };
+    const targetOwnerOpenId = bots.get(targetBotId)?.ownerOpenId;
+    if (targetOwnerOpenId) return { ok: true, target: { type: 'open_id', id: targetOwnerOpenId } };
+    if (targetBotId === defaultBotId) return { ok: true, target: { type: 'open_id', id: ownerOpenId } };
+    return {
+      ok: false,
+      error: `目标机器人 ${targetBotId} 未配置对应的 OWNER_OPEN_ID（请设置 ${defaultBotOwnerEnvName(targetBotId)} 或 OWNER_OPEN_ID），无法创建私聊定时任务。`,
+    };
+  };
+
   if (/^(?:清单)?(?:股票)?公告$/.test(payload)) {
     const botId = explicitBot ?? 'news-assistant';
     if (botId !== 'news-assistant') {
@@ -159,6 +172,8 @@ export function parseScheduleAddCommand(
     if (!bots.has(botId)) {
       return { ok: false, error: '清单公告定时任务需要启用 news-assistant 机器人。' };
     }
+    const resolvedTarget = resolveTargetForBot(botId);
+    if (!resolvedTarget.ok) return resolvedTarget;
     return {
       ok: true,
       value: {
@@ -168,7 +183,7 @@ export function parseScheduleAddCommand(
         taskType: 'list_announcements',
         botId,
         name: explicitName || '清单公告',
-        target,
+        target: resolvedTarget.target,
       },
     };
   }
@@ -181,6 +196,8 @@ export function parseScheduleAddCommand(
     if (!bots.has(botId)) {
       return { ok: false, error: '盘后复盘定时任务需要启用 stock-assistant 机器人。' };
     }
+    const resolvedTarget = resolveTargetForBot(botId);
+    if (!resolvedTarget.ok) return resolvedTarget;
     return {
       ok: true,
       value: {
@@ -190,12 +207,38 @@ export function parseScheduleAddCommand(
         taskType: 'watchlist_review',
         botId,
         name: explicitName || '盘后复盘',
-        target,
+        target: resolvedTarget.target,
+      },
+    };
+  }
+
+  if (/^(?:每日)?美股(?:日报|简报|资讯日报|盘后日报)$/.test(payload)) {
+    const botId = explicitBot ?? 'news-assistant';
+    if (botId !== 'news-assistant') {
+      return { ok: false, error: '美股日报定时任务目前仅支持由 news-assistant 执行。' };
+    }
+    if (!bots.has(botId)) {
+      return { ok: false, error: '美股日报定时任务需要启用 news-assistant 机器人。' };
+    }
+    const resolvedTarget = resolveTargetForBot(botId);
+    if (!resolvedTarget.ok) return resolvedTarget;
+    return {
+      ok: true,
+      value: {
+        timezone,
+        expression: parsedSchedule.expression,
+        crons: parsedSchedule.crons,
+        taskType: 'us_daily_report',
+        botId,
+        name: explicitName || '美股日报',
+        target: resolvedTarget.target,
       },
     };
   }
 
   const botId = explicitBot ?? defaultBotId;
+  const resolvedTarget = resolveTargetForBot(botId);
+  if (!resolvedTarget.ok) return resolvedTarget;
   const fallbackName = Array.from(payload).slice(0, 24).join('');
   return {
     ok: true,
@@ -207,7 +250,7 @@ export function parseScheduleAddCommand(
       botId,
       name: explicitName || fallbackName,
       prompt: payload,
-      target,
+      target: resolvedTarget.target,
     },
   };
 }
@@ -218,6 +261,7 @@ export function formatScheduleTaskDescription(
 ): string {
   if (item.taskType === 'list_announcements') return '清单公告';
   if (item.taskType === 'watchlist_review') return '清单盘后复盘';
+  if (item.taskType === 'us_daily_report') return '美股每日简报';
   return style === 'short' ? (item.prompt ?? '') : `自定义指令（${item.prompt ?? ''}）`;
 }
 

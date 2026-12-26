@@ -14,6 +14,23 @@ export interface DailyStockFlow {
   amountYuan: number;
 }
 
+export interface UsDailyQuote {
+  symbol: string;
+  date: string;
+  close: number;
+  prevClose?: number;
+  change?: number;
+  changePct?: number;
+  volume?: number;
+}
+
+export interface UsMarketSnapshot {
+  fetchedAt: string;
+  indices: Record<string, UsDailyQuote | undefined>;
+  sox?: UsDailyQuote;
+  quotes: Record<string, UsDailyQuote | undefined>;
+}
+
 export class AkError extends Error {
   constructor(
     readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
@@ -68,4 +85,9 @@ export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
   listStocks?(signal?: AbortSignal): Promise<Stock[]>;
   listDailyFlows?(signal?: AbortSignal): Promise<DailyStockFlow[]>;
+  fetchUsMarketSnapshot?(
+    symbols: readonly string[],
+    signal?: AbortSignal,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<UsMarketSnapshot>;
 }

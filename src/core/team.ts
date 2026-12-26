@@ -18,6 +18,7 @@ import type { Stock, StockDataClient } from './market/types.js';
 import { renderNews, type SearchReport } from './news.js';
 import type { RunAi, TaskExecutionResult } from './protocol.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest, runWatchlistReview } from './review/index.js';
+import { isUsDailyReportCommand, isUsDailyReportRequest, runUsDailyReport } from './us-report/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { handleScheduleCardAction, handleScheduleCommand } from './schedule/handler.js';
 import { ScheduleRunner } from './schedule/runner.js';
@@ -91,31 +92,24 @@ export class Team {
     this.seen.set(key, now);
     if (this.seen.size > 10000) this.seen.delete(this.seen.keys().next().value!);
 
+    const botOwnerOpenId = this.ownerOpenIdFor(botId);
     if (message.chatType === 'p2p') {
-      if (!this.config.ownerOpenId) {
+      if (!botOwnerOpenId) {
         await this.reply(botId, message.messageId, '负责人尚未配置 OWNER_OPEN_ID，暂不支持单聊。');
         return;
       }
-      if (message.senderOpenId !== this.config.ownerOpenId) {
+      if (message.senderOpenId !== botOwnerOpenId) {
         await this.reply(botId, message.messageId, '你的 Open ID 尚未配置为股票负责人，暂不支持单聊。');
         return;
       }
     }
 
     const replyCard = this.cards ? (card: CardJson) => this.cards!.replyCard(botId, message.messageId, card) : undefined;
-    if (botId !== 'stock-assistant' && isWatchlistReviewCommand(message.text)) {
-      await this.reply(
-        botId,
-        message.messageId,
-        '自选股盘后复盘由股票助手负责，请直接向股票助手发送 `/复盘`（或“复盘”），也可使用 `/定时添加 工作日 15:30 复盘`。',
-      );
-      return;
-    }
     if (botId === 'news-assistant') {
       const handledMedia = await this.stocks.tryHandleMediaOrQuote({
         bot,
         message,
-        ownerOpenId: this.config.ownerOpenId,
+        ownerOpenId: botOwnerOpenId,
         runAi: this.runAi,
         respond: text => this.reply(botId, message.messageId, text),
         replyCard,
@@ -142,7 +136,7 @@ export class Team {
       await handleHelpCommand({
         bot,
         topic: helpTopic,
-        showQuickButtons: Boolean(this.config.ownerOpenId && message.senderOpenId === this.config.ownerOpenId),
+        showQuickButtons: Boolean(botOwnerOpenId && message.senderOpenId === botOwnerOpenId),
         respond: text => this.reply(botId, message.messageId, text),
         replyCard,
       });
@@ -152,7 +146,7 @@ export class Team {
       await handleScheduleCommand({
         botId,
         message,
-        ownerOpenId: this.config.ownerOpenId,
+        ownerOpenId: botOwnerOpenId,
         bots: this.bots,
         store: this.scheduleStore,
         runner: this.scheduler,
@@ -169,10 +163,18 @@ export class Team {
       );
       return;
     }
+    if (botId !== 'news-assistant' && isUsDailyReportCommand(message.text)) {
+      await this.reply(
+        botId,
+        message.messageId,
+        '美股每日简报由资讯助手负责，请直接向资讯助手发送 `/美股日报`，也可使用 `/定时添加 美东 工作日 20:00 私聊 美股日报`。',
+      );
+      return;
+    }
     if (botId === 'news-assistant') {
       const handledText = await this.stocks.tryHandleText({
         message,
-        ownerOpenId: this.config.ownerOpenId,
+        ownerOpenId: botOwnerOpenId,
         respond: text => this.reply('news-assistant', message.messageId, text),
         replyCard,
       });
@@ -209,25 +211,28 @@ export class Team {
       console.warn(`[定时任务] 无法推送 ${item.id}：未配置主动发送接口`);
       return { status: 'failed', summary: '未配置主动发送接口' };
     }
+    const deliveryTargetId = item.target.type === 'open_id'
+      ? (this.ownerOpenIdFor(item.botId) ?? item.target.id)
+      : item.target.id;
     const delivery: DeliveryChannel = {
       sendText: async text => {
         if (this.cards?.sendText) {
-          await this.cards.sendText(item.botId, item.target.type, item.target.id, text);
+          await this.cards.sendText(item.botId, item.target.type, deliveryTargetId, text);
         } else if (this.cards?.sendCard) {
           const parts = splitMarkdownAnswer(text);
           for (const [index, part] of parts.entries()) {
             await this.cards.sendCard(
               item.botId,
               item.target.type,
-              item.target.id,
+              deliveryTargetId,
               buildAnswerContinuationCard(`定时 · ${item.name}`, index + 1, parts.length, part),
             );
           }
         }
       },
       ...(this.cards?.sendCard ? {
-        sendCard: card => this.cards!.sendCard!(item.botId, item.target.type, item.target.id, card),
-        sendContinuationCard: card => this.cards!.sendCard!(item.botId, item.target.type, item.target.id, card),
+        sendCard: card => this.cards!.sendCard!(item.botId, item.target.type, deliveryTargetId, card),
+        sendContinuationCard: card => this.cards!.sendCard!(item.botId, item.target.type, deliveryTargetId, card),
       } : {}),
       ...(this.cards ? {
         updateCard: (cardMessageId, card) => this.cards!.updateCard(item.botId, cardMessageId, card),
@@ -237,11 +242,13 @@ export class Team {
       ? '查清单里的公告'
       : item.taskType === 'watchlist_review'
         ? '盘后复盘'
-        : item.prompt!;
+        : item.taskType === 'us_daily_report'
+          ? '美股日报'
+          : item.prompt!;
     return this.runTask({
       bot,
       goal,
-      requesterOpenId: this.config.ownerOpenId ?? '',
+      requesterOpenId: this.ownerOpenIdFor(item.botId) ?? '',
       cardTitle: `定时 · ${item.name} (${bot.id})`,
       scheduled: true,
       now: Date.now(),
@@ -249,6 +256,7 @@ export class Team {
       enforceOwnerForListNotice: false,
       forceListNotice: item.taskType === 'list_announcements',
       forceWatchlistReview: item.taskType === 'watchlist_review',
+      forceUsDailyReport: item.taskType === 'us_daily_report',
       scheduleName: item.name,
     });
   }
@@ -264,6 +272,7 @@ export class Team {
     enforceOwnerForListNotice: boolean;
     forceListNotice?: boolean;
     forceWatchlistReview?: boolean;
+    forceUsDailyReport?: boolean;
     scheduleName?: string;
   }): Promise<TaskExecutionResult> {
     const {
@@ -277,28 +286,35 @@ export class Team {
       enforceOwnerForListNotice,
       forceListNotice = false,
       forceWatchlistReview = false,
+      forceUsDailyReport = false,
       scheduleName,
     } = params;
     const botId = bot.id;
+    const botOwnerOpenId = this.ownerOpenIdFor(botId);
     const dataQuery = parseStockDataRequest(goal);
     const news = botId === 'news-assistant';
-    const stockLookup = !forceListNotice && news && dataQuery && dataQuery.kind !== 'notices';
-    const directNotice = !forceListNotice && news && dataQuery?.kind === 'notices' &&
-      (!this.config.ownerOpenId || !/清单|列表/.test(goal)) ? dataQuery : undefined;
-    const listNotice = forceListNotice || (news && !stockLookup && !directNotice && /公告/.test(goal) && !!this.config.ownerOpenId);
-    const watchlistReview = forceWatchlistReview || (botId === 'stock-assistant' && !listNotice && isWatchlistReviewRequest(goal));
+    const usDailyReport = forceUsDailyReport || (news && isUsDailyReportRequest(goal));
+    const stockLookup = !forceListNotice && !usDailyReport && news && dataQuery && dataQuery.kind !== 'notices';
+    const directNotice = !forceListNotice && !usDailyReport && news && dataQuery?.kind === 'notices' &&
+      (!botOwnerOpenId || !/清单|列表/.test(goal)) ? dataQuery : undefined;
+    const listNotice = forceListNotice || (!usDailyReport && news && !stockLookup && !directNotice && /公告/.test(goal) && !!botOwnerOpenId);
+    const watchlistReview = forceWatchlistReview || (botId === 'stock-assistant' && !listNotice && !usDailyReport && isWatchlistReviewRequest(goal));
 
-    if (news && !dataQuery && !listNotice && goal.includes('公告') && isStockDataRequest(goal)) {
+    if (news && !usDailyReport && !dataQuery && !listNotice && goal.includes('公告') && isStockDataRequest(goal)) {
       const hint = announcementOptions(goal) ? '请提供股票代码或名称后再查询公告。' : '请检查公告日期或条数。';
       await delivery.sendText(hint).catch(() => {});
       return { status: 'failed', summary: hint };
     }
-    if (enforceOwnerForListNotice && listNotice && requesterOpenId !== this.config.ownerOpenId) {
+    if (enforceOwnerForListNotice && listNotice && requesterOpenId !== botOwnerOpenId) {
       await delivery.sendText('你的 Open ID 尚未配置为股票负责人，无法查询个人股票清单。');
       return { status: 'failed', summary: '无权限' };
     }
-    if (enforceOwnerForListNotice && watchlistReview && (!this.config.ownerOpenId || requesterOpenId !== this.config.ownerOpenId)) {
+    if (enforceOwnerForListNotice && watchlistReview && (!botOwnerOpenId || requesterOpenId !== botOwnerOpenId)) {
       await delivery.sendText('你的 Open ID 尚未配置为股票负责人，无法查看个人股票清单盘后复盘。');
+      return { status: 'failed', summary: '无权限' };
+    }
+    if (enforceOwnerForListNotice && usDailyReport && (!botOwnerOpenId || requesterOpenId !== botOwnerOpenId)) {
+      await delivery.sendText('你的 Open ID 尚未配置为股票负责人，无法生成或推送美股日报。');
       return { status: 'failed', summary: '无权限' };
     }
 
@@ -324,11 +340,13 @@ export class Team {
       requesterOpenId,
       initialDetail: watchlistReview
         ? '正在汇总自选股盘后行情与资金流，稍后将生成复盘日报。'
-        : notice
-          ? '正在查询公告，稍后将核对官方原文并生成摘要。'
-          : '正在处理',
+        : usDailyReport
+          ? '正在拉取美股指数、11 大板块与重点科技股行情，稍后将归档并推送简报。'
+          : notice
+            ? '正在查询公告，稍后将核对官方原文并生成摘要。'
+            : '正在处理',
       useCard,
-      fallbackOnCardError: notice || watchlistReview || scheduled,
+      fallbackOnCardError: notice || watchlistReview || usDailyReport || scheduled,
       delivery,
     });
 
@@ -338,7 +356,7 @@ export class Team {
       session.signal.throwIfAborted();
       stage = 'final_reply';
       const quickAddStocks = candidates
-        ? await this.stocks.filterQuickAddStocks(candidates, requesterOpenId, this.config.ownerOpenId, scheduled, session.signal)
+        ? await this.stocks.filterQuickAddStocks(candidates, requesterOpenId, botOwnerOpenId, scheduled, session.signal)
         : undefined;
       return session.finish(answer, quickAddStocks);
     };
@@ -361,7 +379,7 @@ export class Team {
           const quickAddStocks = await this.stocks.filterQuickAddStocks(
             result.stocks,
             requesterOpenId,
-            this.config.ownerOpenId,
+            botOwnerOpenId,
             scheduled,
             session.signal,
           );
@@ -378,55 +396,91 @@ export class Team {
 
       if (useCard) {
         await session.startProgressCard();
-      } else if (!notice && !watchlistReview) {
+      } else if (!notice && !watchlistReview && !usDailyReport) {
         await delivery.sendText(`已收到，正在处理。任务编号 ${taskId}`);
       }
 
       if (watchlistReview) {
         stage = 'watchlist_review';
-        return await this.executeWatchlistReview({
+        return await this.runBoundedTask({
           taskId,
-          bot,
-          goal,
-          now,
+          label: '盘后复盘',
+          timeoutMs: Math.min(this.config.cliTimeoutMs, 180_000),
+          timeoutMessage: '盘后复盘超时，请稍后重试。',
+          errorMessage: '盘后复盘失败，请检查 AKTools 服务或稍后重试。',
           session,
           finish,
+          work: signal => runWatchlistReview({
+            bot,
+            goal,
+            now,
+            stockStore: this.stocks.store,
+            stockData: this.stockData,
+            runAi: this.runAi,
+            signal,
+            onProgress: detail => session.setDetail(detail),
+          }),
+        });
+      }
+
+      if (usDailyReport) {
+        stage = 'us_daily_report';
+        const reportDir = this.config.usReportDir ?? resolve('reports/us-daily');
+        return await this.runBoundedTask({
+          taskId,
+          label: '美股日报',
+          timeoutMs: Math.min(this.config.cliTimeoutMs, 300_000),
+          timeoutMessage: '美股日报生成超时，请稍后重试。',
+          errorMessage: '美股日报生成失败，请检查 AKTools 服务或稍后重试。',
+          session,
+          finish,
+          work: signal => runUsDailyReport({
+            bot,
+            goal,
+            now,
+            reportDir,
+            newsCli: this.config.usReportCli ?? 'agy',
+            stockData: this.stockData,
+            runAi: this.runAi,
+            signal,
+            onProgress: detail => session.setDetail(detail),
+          }),
         });
       }
 
       if (notice) {
         stage = 'announcement';
-        const deadline = new AbortController();
-        const timer = setTimeout(() => deadline.abort(), Math.min(this.config.cliTimeoutMs, 300_000));
-        const signal = AbortSignal.any([session.signal, deadline.signal]);
         const resolvedNoticeStocks = new Map<string, Stock>();
-        const query = (input: AnnouncementQuery, list?: ReadonlyMap<string, string>) => answerAnnouncements(
-          input,
-          this.stockData,
-          this.announcementReader,
-          article => summarizeAnnouncement(bot, article, goal, this.runAi, signal),
-          signal,
-          detail => session.setDetail(detail),
-          this.config.announcementConcurrency,
-          list,
-          directNotice ? stock => { resolvedNoticeStocks.set(stock.code, stock); } : undefined,
-        );
-        let outcome: TaskExecutionResult = { status: 'success' };
-        let answer: string;
-        try {
-          answer = directNotice
-            ? await query(directNotice)
-            : await runWatchlistAnnouncements(goal, this.stocks.store, query, dataQuery?.kind === 'notices' ? dataQuery.targets : undefined);
-        } catch (error) {
-          session.signal.throwIfAborted();
-          console.error(`[任务 ${taskId}] 公告查询失败 ${failureDetails(error)}`);
-          answer = signal.aborted ? '公告查询超时，请缩小日期范围后重试。' : '公告查询失败，请检查 AKTools 服务或稍后重试。';
-          outcome = { status: 'failed', summary: answer };
-        } finally {
-          clearTimeout(timer);
-        }
-        await finish(answer, directNotice && outcome.status === 'success' ? [...resolvedNoticeStocks.values()] : undefined);
-        return outcome;
+        return await this.runBoundedTask({
+          taskId,
+          label: '公告查询',
+          timeoutMs: Math.min(this.config.cliTimeoutMs, 300_000),
+          timeoutMessage: '公告查询超时，请缩小日期范围后重试。',
+          errorMessage: '公告查询失败，请检查 AKTools 服务或稍后重试。',
+          session,
+          finish,
+          work: async signal => {
+            const query = (input: AnnouncementQuery, list?: ReadonlyMap<string, string>) => answerAnnouncements(
+              input,
+              this.stockData,
+              this.announcementReader,
+              article => summarizeAnnouncement(bot, article, goal, this.runAi, signal),
+              signal,
+              detail => session.setDetail(detail),
+              this.config.announcementConcurrency,
+              list,
+              directNotice ? stock => { resolvedNoticeStocks.set(stock.code, stock); } : undefined,
+            );
+            const answer = directNotice
+              ? await query(directNotice)
+              : await runWatchlistAnnouncements(goal, this.stocks.store, query, dataQuery?.kind === 'notices' ? dataQuery.targets : undefined);
+            return {
+              status: 'success',
+              answer,
+              candidates: directNotice ? [...resolvedNoticeStocks.values()] : undefined,
+            };
+          },
+        });
       }
 
       return await runDispatchLoop({
@@ -475,64 +529,65 @@ export class Team {
     }
   }
 
-  private async executeWatchlistReview(params: {
+  private async runBoundedTask(params: {
     taskId: string;
-    bot: BotConfig;
-    goal: string;
-    now: number;
+    label: string;
+    timeoutMs: number;
+    timeoutMessage: string;
+    errorMessage: string;
     session: ReturnType<TaskSessionManager['create']>;
     finish: (answer: string, candidates?: Stock[]) => Promise<void>;
+    work: (signal: AbortSignal) => Promise<{ status: 'success' | 'failed'; answer: string; candidates?: Stock[] }>;
   }): Promise<TaskExecutionResult> {
-    const { taskId, bot, goal, now, session, finish } = params;
+    const { taskId, label, timeoutMs, timeoutMessage, errorMessage, session, finish, work } = params;
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), Math.min(this.config.cliTimeoutMs, 180_000));
+    const timer = setTimeout(() => deadline.abort(), timeoutMs);
     const signal = AbortSignal.any([session.signal, deadline.signal]);
     let outcome: TaskExecutionResult = { status: 'success' };
     let answer: string;
+    let candidates: Stock[] | undefined;
     try {
-      const result = await runWatchlistReview({
-        bot,
-        goal,
-        now,
-        stockStore: this.stocks.store,
-        stockData: this.stockData,
-        runAi: this.runAi,
-        signal,
-        onProgress: detail => session.setDetail(detail),
-      });
+      const result = await work(signal);
       answer = result.answer;
       if (result.status === 'failed') {
         outcome = { status: 'failed', summary: answer };
+      } else {
+        candidates = result.candidates;
       }
     } catch (error) {
       session.signal.throwIfAborted();
-      console.error(`[任务 ${taskId}] 盘后复盘失败 ${failureDetails(error)}`);
-      answer = signal.aborted ? '盘后复盘超时，请稍后重试。' : '盘后复盘失败，请检查 AKTools 服务或稍后重试。';
+      console.error(`[任务 ${taskId}] ${label}失败 ${failureDetails(error)}`);
+      answer = signal.aborted ? timeoutMessage : errorMessage;
       outcome = { status: 'failed', summary: answer };
     } finally {
       clearTimeout(timer);
     }
-    await finish(answer);
+    await finish(answer, candidates);
     return outcome;
   }
 
   async handleCardAction(botId: string, action: CardAction): Promise<CardActionResponse | undefined> {
+    const ownerOpenId = this.ownerOpenIdFor(botId);
     const helpResponse = await handleHelpCardAction({
       action,
-      ownerOpenId: this.config.ownerOpenId,
+      ownerOpenId,
       stocks: this.stocks.store,
       scheduleStore: this.scheduleStore,
       scheduler: this.scheduler,
     });
     if (helpResponse) return helpResponse;
 
-    const scheduleResponse = await handleScheduleCardAction(action, this.config.ownerOpenId, this.scheduleStore, this.scheduler);
+    const scheduleResponse = await handleScheduleCardAction(action, ownerOpenId, this.scheduleStore, this.scheduler);
     if (scheduleResponse) return scheduleResponse;
 
-    const stockResponse = await this.stocks.handleCardAction(action, this.config.ownerOpenId);
+    const stockResponse = await this.stocks.handleCardAction(action, ownerOpenId);
     if (stockResponse) return stockResponse;
 
     return this.sessions.handleCancelAction(botId, action);
+  }
+
+  private ownerOpenIdFor(botId: string): string | undefined {
+    return this.bots.get(botId)?.ownerOpenId ?? this.config.ownerOpenId;
   }
 
   private acquireSlot(): (() => void) | undefined {

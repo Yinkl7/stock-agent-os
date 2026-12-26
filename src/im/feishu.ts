@@ -114,17 +114,27 @@ function parseCardAction(event: unknown): CardAction | undefined {
   };
 }
 
+function parseFeishuResponse<T>(schema: z.ZodType<T>, response: unknown): T {
+  const parsed = schema.safeParse(response);
+  if (parsed.success) return parsed.data;
+  const apiCode = typeof response === 'object' && response !== null && 'code' in response
+    && typeof response.code === 'number' && Number.isInteger(response.code)
+    ? response.code
+    : undefined;
+  throw Object.assign(new Error('feishu response invalid'), apiCode !== undefined ? { apiCode } : {});
+}
+
 export function safeFeishuErrorCode(error: unknown): string {
   if (typeof error !== 'object' || error === null) return 'unavailable';
   const value = error as { code?: unknown; apiCode?: unknown; cause?: { code?: unknown }; response?: { data?: { code?: unknown } }; message?: unknown };
-  for (const candidate of [value.code, value.cause?.code]) {
-    if (typeof candidate === 'string' && /^[A-Z0-9_-]{1,40}$/.test(candidate)) return candidate;
-  }
   for (const candidate of [value.apiCode, value.response?.data?.code]) {
     if (typeof candidate === 'number' && Number.isInteger(candidate)) return String(candidate);
   }
+  for (const candidate of [value.code, value.cause?.code]) {
+    if (typeof candidate === 'string' && /^[A-Z0-9_-]{1,40}$/.test(candidate)) return candidate;
+  }
   if (typeof value.message === 'string') {
-    const match = value.message.match(/(?:^|[,\s])code:\s*(\d{1,6})(?:[,\s]|$)/);
+    const match = value.message.match(/(?:^|[,\s])code:\s*(\d{1,6}|9999\d{4})(?:[,\s]|$)/);
     if (match) return match[1]!;
   }
   return 'unavailable';
@@ -165,30 +175,45 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage, on
       identity,
       async reply(messageId, text) {
         for (const chunk of splitText(text)) {
-          try { replySchema.parse(await ports.reply(messageId, chunk)); }
-          catch { throw new Error('飞书回复失败，请检查机器人是否在群内以及发送消息权限'); }
+          try { parseFeishuResponse(replySchema, await ports.reply(messageId, chunk)); }
+          catch (error) {
+            console.error(`[飞书] 消息回复失败 error_code=${safeFeishuErrorCode(error)}`);
+            throw new Error('飞书回复失败，请检查机器人是否在群内以及发送消息权限');
+          }
         }
       },
       async replyCard(messageId, card) {
-        try { return replySchema.parse(await ports.replyCard(messageId, card)).data.message_id; }
-        catch { throw new Error('飞书卡片发送失败，请检查机器人权限'); }
+        try { return parseFeishuResponse(replySchema, await ports.replyCard(messageId, card)).data.message_id; }
+        catch (error) {
+          console.error(`[飞书] 卡片发送失败 error_code=${safeFeishuErrorCode(error)}`);
+          throw new Error('飞书卡片发送失败，请检查机器人权限');
+        }
       },
       async updateCard(messageId, card) {
-        try { cardUpdateSchema.parse(await ports.updateCard(messageId, card)); }
-        catch { throw new Error('飞书卡片更新失败，请检查机器人权限'); }
+        try { parseFeishuResponse(cardUpdateSchema, await ports.updateCard(messageId, card)); }
+        catch (error) {
+          console.error(`[飞书] 卡片更新失败 error_code=${safeFeishuErrorCode(error)}`);
+          throw new Error('飞书卡片更新失败，请检查机器人权限');
+        }
       },
       ...(ports.sendText ? {
         async sendText(receiveIdType, receiveId, text) {
           for (const chunk of splitText(text)) {
-            try { replySchema.parse(await ports.sendText!(receiveIdType, receiveId, chunk)); }
-            catch { throw new Error('飞书主动消息发送失败，请检查机器人是否在群内或可用范围以及发送消息权限'); }
+            try { parseFeishuResponse(replySchema, await ports.sendText!(receiveIdType, receiveId, chunk)); }
+            catch (error) {
+              console.error(`[飞书] 主动消息发送失败 error_code=${safeFeishuErrorCode(error)}`);
+              throw new Error('飞书主动消息发送失败，请检查机器人是否在群内或可用范围以及发送消息权限');
+            }
           }
         },
       } : {}),
       ...(ports.sendCard ? {
         async sendCard(receiveIdType, receiveId, card) {
-          try { return replySchema.parse(await ports.sendCard!(receiveIdType, receiveId, card)).data.message_id; }
-          catch { throw new Error('飞书主动卡片发送失败，请检查机器人权限和可用范围'); }
+          try { return parseFeishuResponse(replySchema, await ports.sendCard!(receiveIdType, receiveId, card)).data.message_id; }
+          catch (error) {
+            console.error(`[飞书] 主动卡片发送失败 error_code=${safeFeishuErrorCode(error)}`);
+            throw new Error('飞书主动卡片发送失败，请检查机器人权限和可用范围');
+          }
         },
       } : {}),
       ...(ports.getMessage ? {

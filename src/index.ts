@@ -28,8 +28,12 @@ async function main(): Promise<void> {
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   try {
+    const credentialNames = [
+      'OWNER_OPEN_ID',
+      ...config.bots.flatMap(bot => [bot.appIdEnv, bot.appSecretEnv, ...(bot.ownerOpenIdEnv ? [bot.ownerOpenIdEnv] : [])]),
+    ];
     service = await startTeam(config, startFeishuBot,
-      createRunner(config.cliTimeoutMs, config.bots.flatMap(bot => [bot.appIdEnv, bot.appSecretEnv]), controller.signal),
+      createRunner(config.cliTimeoutMs, credentialNames, controller.signal),
       async workspace => { await mkdir(workspace, { recursive: true }); });
     if (controller.signal.aborted) service.close();
     else console.info(`[启动完成] 已连接 ${config.bots.length} 个机器人。按 Ctrl+C 退出。`);

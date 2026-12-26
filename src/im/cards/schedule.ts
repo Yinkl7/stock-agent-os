@@ -26,7 +26,8 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
         '暂无定时任务。可使用以下命令创建：',
         '- A 股清单公告（北京时间）：`/定时添加 每天 20:00 公告`',
         '- 自选股盘后复盘（北京时间）：`/定时添加 工作日 15:30 复盘`',
-        '- 美股资讯检索（美东时间）：`/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`',
+        '- 美股每日简报（美东时间）：`/定时添加 美东 工作日 20:00 私聊 美股日报`',
+        '- 美股盘前检索（美东时间）：`/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`',
         '- 更多用法：`/定时帮助`',
       ].join('\n'),
     });
@@ -85,7 +86,7 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
     });
     elements.push({
       tag: 'markdown',
-      content: '添加示例：`/定时添加 每天 20:00 公告`、`/定时添加 工作日 15:30 复盘` 或 `/定时添加 美东 工作日 09:00 私聊 查询 NVDA 盘前资讯`',
+      content: '添加示例：`/定时添加 每天 20:00 公告`、`/定时添加 工作日 15:30 复盘` 或 `/定时添加 美东 工作日 20:00 私聊 美股日报`',
     });
   }
 
