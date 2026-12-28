@@ -1,0 +1,296 @@
+import { resolve } from 'node:path';
+import type { BotConfig, Config } from '../app/config.js';
+import { buildStockDataCard } from '../im/card.js';
+import { runStockAnalysis } from './analysis/index.js';
+import {
+  AnnouncementReader,
+  answerAnnouncements,
+  runWatchlistAnnouncements,
+  summarizeAnnouncement,
+  type AnnouncementQuery,
+} from './announcements/index.js';
+import { runDispatchLoop } from './dispatch.js';
+import { queryStockData } from './market/stock-data.js';
+import type { Stock, StockDataClient } from './market/types.js';
+import type { SearchReport } from './news.js';
+import type { RunAi, TaskExecutionResult } from './protocol.js';
+import { runWatchlistReview } from './review/index.js';
+import type { StockModule } from './stocks/index.js';
+import type { RunnableTask } from './task-router.js';
+import { failureDetails, type DeliveryChannel, type TaskSession } from './task-session.js';
+import { runUsDailyReport } from './us-report/index.js';
+
+export interface TaskExecutionContext {
+  taskId: string;
+  bot: BotConfig;
+  enabledBots: ReadonlyMap<string, BotConfig>;
+  config: Config;
+  goal: string;
+  now: number;
+  requesterOpenId: string;
+  botOwnerOpenId: string | undefined;
+  scheduled: boolean;
+  useCard: boolean;
+  delivery: DeliveryChannel;
+  session: TaskSession;
+  stocks: StockModule;
+  stockData: StockDataClient;
+  announcementReader: AnnouncementReader;
+  runAi: RunAi;
+  finish: (answer: string, candidates?: Stock[]) => Promise<void>;
+  setStage: (stage: string) => void;
+  onSearch: (report: SearchReport) => void;
+}
+
+async function runBoundedTask(params: {
+  taskId: string;
+  label: string;
+  timeoutMs: number;
+  timeoutMessage: string;
+  errorMessage: string;
+  session: TaskSession;
+  finish: (answer: string, candidates?: Stock[]) => Promise<void>;
+  work: (signal: AbortSignal) => Promise<{ status: 'success' | 'failed'; answer: string; candidates?: Stock[] }>;
+}): Promise<TaskExecutionResult> {
+  const { taskId, label, timeoutMs, timeoutMessage, errorMessage, session, finish, work } = params;
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const signal = AbortSignal.any([session.signal, deadline.signal]);
+  let outcome: TaskExecutionResult = { status: 'success' };
+  let answer: string;
+  let candidates: Stock[] | undefined;
+  try {
+    const result = await work(signal);
+    answer = result.answer;
+    if (result.status === 'failed') {
+      outcome = { status: 'failed', summary: answer };
+    } else {
+      candidates = result.candidates;
+    }
+  } catch (error) {
+    session.signal.throwIfAborted();
+    console.error(`[任务 ${taskId}] ${label}失败 ${failureDetails(error)}`);
+    answer = signal.aborted ? timeoutMessage : errorMessage;
+    outcome = { status: 'failed', summary: answer };
+  } finally {
+    clearTimeout(timer);
+  }
+  await finish(answer, candidates);
+  return outcome;
+}
+
+async function executeStockLookup(ctx: TaskExecutionContext): Promise<TaskExecutionResult> {
+  ctx.setStage('stock_data');
+  let lookupFailed = false;
+  const result = await queryStockData(ctx.goal, ctx.stockData, ctx.session.signal).catch(() => {
+    lookupFailed = true;
+    return {
+      title: '数据查询',
+      text: '数据查询失败，请检查 AKTools 服务是否已启动，或稍后重试。',
+      stocks: [] as Stock[],
+    };
+  });
+  if (!lookupFailed && ctx.delivery.sendCard) {
+    const quickAddStocks = await ctx.stocks.filterQuickAddStocks(
+      result.stocks,
+      ctx.requesterOpenId,
+      ctx.botOwnerOpenId,
+      ctx.scheduled,
+      ctx.session.signal,
+    );
+    if (quickAddStocks.length) {
+      const sent = await ctx.delivery.sendCard(buildStockDataCard(result.title, result.text, quickAddStocks))
+        .then(() => true)
+        .catch(() => false);
+      if (sent) return { status: 'success' };
+    }
+  }
+  await ctx.delivery.sendText(result.text);
+  return { status: 'success' };
+}
+
+async function executeStockAnalysis(
+  task: Extract<RunnableTask, { kind: 'stock_analysis' }>,
+  ctx: TaskExecutionContext,
+): Promise<TaskExecutionResult> {
+  ctx.setStage('stock_analysis');
+  const timeoutMs = Math.min(ctx.config.cliTimeoutMs, 270_000);
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const boundedSignal = AbortSignal.any([ctx.session.signal, deadline.signal]);
+  let stage1Markdown: string | undefined;
+  let analysisResult: Awaited<ReturnType<typeof runStockAnalysis>> | undefined;
+  let degradedError: string | undefined;
+
+  try {
+    analysisResult = await runStockAnalysis({
+      bot: ctx.bot,
+      goal: ctx.goal,
+      now: ctx.now,
+      reportDir: ctx.config.stockAnalysisDir ?? resolve('reports/stock-analysis'),
+      stockStore: ctx.stocks.store,
+      stockData: ctx.stockData,
+      announcementReader: ctx.announcementReader,
+      runAi: ctx.runAi,
+      signal: boundedSignal,
+      announcementConcurrency: ctx.config.announcementConcurrency,
+      preResolvedStock: task.preResolvedStock,
+      onProgress: detail => ctx.session.setDetail(detail),
+      onStageOneReady: async markdown => {
+        stage1Markdown = markdown;
+        await ctx.session.updateLiveMarkdown(markdown);
+      },
+      onLiveMarkdown: markdown => ctx.session.setLiveMarkdown(markdown),
+    });
+  } catch (error) {
+    ctx.session.signal.throwIfAborted();
+    console.error(`[任务 ${ctx.taskId}] 个股分析失败 ${failureDetails(error)}`);
+    degradedError = deadline.signal.aborted
+      ? '个股分析总体超时（5 分钟内收敛保护），请稍后重试。'
+      : '个股分析失败，请检查 AKTools 服务或稍后重试。';
+  } finally {
+    clearTimeout(timer);
+  }
+
+  ctx.setStage('final_reply');
+  if (degradedError !== undefined) {
+    if (stage1Markdown) {
+      const cleanStage1 = stage1Markdown.replace(/\n+> ⏳[^\n]*$/u, '').trimEnd();
+      const degradedBody = `${cleanStage1}\n\n---\n> ⚠️ **后续公告深读或 AI 研判未能完成**（${degradedError}），以上已获取的基础数据完整保留。`;
+      await ctx.session.finishInPlace(degradedBody).catch(() => {});
+    } else {
+      await ctx.finish(degradedError).catch(() => {});
+    }
+    return { status: 'failed', summary: degradedError };
+  }
+
+  if (analysisResult!.status === 'failed') {
+    await ctx.finish(analysisResult!.answer);
+    return { status: 'failed', summary: analysisResult!.answer };
+  }
+
+  const quickAddStocks = await ctx.stocks.filterQuickAddStocks(
+    [analysisResult!.stock],
+    ctx.requesterOpenId,
+    ctx.botOwnerOpenId,
+    ctx.scheduled,
+    ctx.session.signal,
+  );
+  await ctx.session.finishInPlace(analysisResult!.fullMarkdown, quickAddStocks);
+  return { status: 'success', summary: analysisResult!.summary };
+}
+
+export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionContext): Promise<TaskExecutionResult> {
+  switch (task.kind) {
+    case 'stock_lookup':
+      return executeStockLookup(ctx);
+
+    case 'stock_analysis':
+      return executeStockAnalysis(task, ctx);
+
+    case 'watchlist_review':
+      ctx.setStage('watchlist_review');
+      return runBoundedTask({
+        taskId: ctx.taskId,
+        label: '盘后复盘',
+        timeoutMs: Math.min(ctx.config.cliTimeoutMs, 180_000),
+        timeoutMessage: '盘后复盘超时，请稍后重试。',
+        errorMessage: '盘后复盘失败，请检查 AKTools 服务或稍后重试。',
+        session: ctx.session,
+        finish: ctx.finish,
+        work: signal => runWatchlistReview({
+          bot: ctx.bot,
+          goal: ctx.goal,
+          now: ctx.now,
+          stockStore: ctx.stocks.store,
+          stockData: ctx.stockData,
+          runAi: ctx.runAi,
+          signal,
+          onProgress: detail => ctx.session.setDetail(detail),
+        }),
+      });
+
+    case 'us_daily_report': {
+      ctx.setStage('us_daily_report');
+      const reportDir = ctx.config.usReportDir ?? resolve('reports/us-daily');
+      return runBoundedTask({
+        taskId: ctx.taskId,
+        label: '美股日报',
+        timeoutMs: Math.min(ctx.config.cliTimeoutMs, 300_000),
+        timeoutMessage: '美股日报生成超时，请稍后重试。',
+        errorMessage: '美股日报生成失败，请检查 AKTools 服务或稍后重试。',
+        session: ctx.session,
+        finish: ctx.finish,
+        work: signal => runUsDailyReport({
+          bot: ctx.bot,
+          goal: ctx.goal,
+          now: ctx.now,
+          reportDir,
+          newsCli: ctx.config.usReportCli ?? 'agy',
+          stockData: ctx.stockData,
+          runAi: ctx.runAi,
+          signal,
+          onProgress: detail => ctx.session.setDetail(detail),
+        }),
+      });
+    }
+
+    case 'direct_notice':
+    case 'list_notice': {
+      ctx.setStage('announcement');
+      const resolvedNoticeStocks = new Map<string, Stock>();
+      const direct = task.kind === 'direct_notice' ? task.query : undefined;
+      const named = task.kind === 'list_notice' ? task.namedTargets : undefined;
+      return runBoundedTask({
+        taskId: ctx.taskId,
+        label: '公告查询',
+        timeoutMs: Math.min(ctx.config.cliTimeoutMs, 300_000),
+        timeoutMessage: '公告查询超时，请缩小日期范围后重试。',
+        errorMessage: '公告查询失败，请检查 AKTools 服务或稍后重试。',
+        session: ctx.session,
+        finish: ctx.finish,
+        work: async signal => {
+          const query = (input: AnnouncementQuery, list?: ReadonlyMap<string, string>) => answerAnnouncements(
+            input,
+            ctx.stockData,
+            ctx.announcementReader,
+            article => summarizeAnnouncement(ctx.bot, article, ctx.goal, ctx.runAi, signal),
+            signal,
+            detail => ctx.session.setDetail(detail),
+            ctx.config.announcementConcurrency,
+            list,
+            direct ? stock => { resolvedNoticeStocks.set(stock.code, stock); } : undefined,
+          );
+          const answer = direct
+            ? await query(direct)
+            : await runWatchlistAnnouncements(ctx.goal, ctx.stocks.store, query, named);
+          return {
+            status: 'success',
+            answer,
+            candidates: direct ? [...resolvedNoticeStocks.values()] : undefined,
+          };
+        },
+      });
+    }
+
+    case 'dispatch':
+      return runDispatchLoop({
+        taskId: ctx.taskId,
+        bot: ctx.bot,
+        leader: ctx.bot.id === ctx.config.teamLeader,
+        bots: ctx.config.bots,
+        enabledBots: ctx.enabledBots,
+        maxDispatches: ctx.config.maxDispatches,
+        goal: ctx.goal,
+        now: ctx.now,
+        signal: ctx.session.signal,
+        useCard: ctx.useCard,
+        runAi: ctx.runAi,
+        finish: answer => ctx.finish(answer),
+        updateProgress: progress => ctx.session.updateProgress(progress),
+        sendText: text => ctx.delivery.sendText(text),
+        setStage: ctx.setStage,
+        onSearch: ctx.onSearch,
+      });
+  }
+}

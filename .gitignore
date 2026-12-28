@@ -21,6 +21,7 @@ config/schedules/
 !/tests/watchlist-review.test.ts
 !/tests/us-report.test.ts
 !/tests/stock-analysis.test.ts
+!/tests/task-router.test.ts
 /reports/
 /docs/
 /.scratch/
