@@ -17,6 +17,15 @@ import { announcementOptions, isStockDataRequest, parseStockDataRequest, querySt
 import type { Stock, StockDataClient } from './market/types.js';
 import { renderNews, type SearchReport } from './news.js';
 import type { RunAi, TaskExecutionResult } from './protocol.js';
+import {
+  A_SHARE_CODE_PATTERN,
+  extractStockAnalysisTargets,
+  findMentionedStocksInText,
+  hasNaturalStockAnalysisIntent,
+  isStockAnalysisCommand,
+  resolveAnalysisStock,
+  runStockAnalysis,
+} from './analysis/index.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest, runWatchlistReview } from './review/index.js';
 import { isUsDailyReportCommand, isUsDailyReportRequest, runUsDailyReport } from './us-report/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
@@ -171,6 +180,14 @@ export class Team {
       );
       return;
     }
+    if (botId !== 'stock-assistant' && isStockAnalysisCommand(message.text)) {
+      await this.reply(
+        botId,
+        message.messageId,
+        '个股深度分析由股票助手负责，请直接向股票助手发送 `/分析 600519` 或 `/分析 贵州茅台`。',
+      );
+      return;
+    }
     if (botId === 'news-assistant') {
       const handledText = await this.stocks.tryHandleText({
         message,
@@ -300,6 +317,47 @@ export class Team {
     const listNotice = forceListNotice || (!usDailyReport && news && !stockLookup && !directNotice && /公告/.test(goal) && !!botOwnerOpenId);
     const watchlistReview = forceWatchlistReview || (botId === 'stock-assistant' && !listNotice && !usDailyReport && isWatchlistReviewRequest(goal));
 
+    let stockAnalysis = false;
+    let preResolvedAnalysisStock: Stock | undefined;
+    if (botId === 'stock-assistant' && !listNotice && !usDailyReport && !watchlistReview) {
+      if (isStockAnalysisCommand(goal)) {
+        stockAnalysis = true;
+      } else if (hasNaturalStockAnalysisIntent(goal)) {
+        const validSixDigitCodes = [...new Set(
+          [...goal.matchAll(/(?<!\d)\d{6}(?!\d)/g)]
+            .map(match => match[0])
+            .filter(code => A_SHARE_CODE_PATTERN.test(code)),
+        )];
+        const directory = this.stockData.listStocks
+          ? await this.stockData.listStocks(AbortSignal.timeout(3_000)).catch(() => undefined)
+          : undefined;
+        if (directory?.length) {
+          const mentioned = findMentionedStocksInText(goal, directory);
+          if (mentioned.length === 1) {
+            stockAnalysis = true;
+            if (validSixDigitCodes.length <= 1) preResolvedAnalysisStock = mentioned[0];
+          } else if (mentioned.length > 1) {
+            stockAnalysis = true;
+          } else {
+            const targets = extractStockAnalysisTargets(goal);
+            const matchedTargets = targets.filter(target => {
+              const res = resolveAnalysisStock([target], directory);
+              return res.kind === 'resolved' || res.kind === 'ambiguous';
+            });
+            if (matchedTargets.length > 0) {
+              stockAnalysis = true;
+              if (targets.length === 1) {
+                const resolved = resolveAnalysisStock(targets, directory);
+                if (resolved.kind === 'resolved') preResolvedAnalysisStock = resolved.stock;
+              }
+            }
+          }
+        } else if (validSixDigitCodes.length > 0) {
+          stockAnalysis = true;
+        }
+      }
+    }
+
     if (news && !usDailyReport && !dataQuery && !listNotice && goal.includes('公告') && isStockDataRequest(goal)) {
       const hint = announcementOptions(goal) ? '请提供股票代码或名称后再查询公告。' : '请检查公告日期或条数。';
       await delivery.sendText(hint).catch(() => {});
@@ -342,11 +400,14 @@ export class Team {
         ? '正在汇总自选股盘后行情与资金流，稍后将生成复盘日报。'
         : usDailyReport
           ? '正在拉取美股指数、11 大板块与重点科技股行情，稍后将归档并推送简报。'
-          : notice
-            ? '正在查询公告，稍后将核对官方原文并生成摘要。'
-            : '正在处理',
+          : stockAnalysis
+            ? '正在拉取公司档案、主营业务、估值财务、十大股东与最近公告目录...'
+            : notice
+              ? '正在查询公告，稍后将核对官方原文并生成摘要。'
+              : '正在处理',
       useCard,
-      fallbackOnCardError: notice || watchlistReview || usDailyReport || scheduled,
+      fallbackOnCardError: notice || watchlistReview || usDailyReport || stockAnalysis || scheduled,
+      progressIntervalMs: 1_000,
       delivery,
     });
 
@@ -396,8 +457,67 @@ export class Team {
 
       if (useCard) {
         await session.startProgressCard();
-      } else if (!notice && !watchlistReview && !usDailyReport) {
+      } else if (!notice && !watchlistReview && !usDailyReport && !stockAnalysis) {
         await delivery.sendText(`已收到，正在处理。任务编号 ${taskId}`);
+      }
+
+      if (stockAnalysis) {
+        stage = 'stock_analysis';
+        const timeoutMs = Math.min(this.config.cliTimeoutMs, 270_000);
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(), timeoutMs);
+        const boundedSignal = AbortSignal.any([session.signal, deadline.signal]);
+        let stage1Markdown: string | undefined;
+        try {
+          const analysisResult = await runStockAnalysis({
+            bot,
+            goal,
+            now,
+            reportDir: this.config.stockAnalysisDir ?? resolve('reports/stock-analysis'),
+            stockStore: this.stocks.store,
+            stockData: this.stockData,
+            announcementReader: this.announcementReader,
+            runAi: this.runAi,
+            signal: boundedSignal,
+            announcementConcurrency: this.config.announcementConcurrency,
+            preResolvedStock: preResolvedAnalysisStock,
+            onProgress: detail => session.setDetail(detail),
+            onStageOneReady: async markdown => {
+              stage1Markdown = markdown;
+              await session.updateLiveMarkdown(markdown);
+            },
+            onLiveMarkdown: markdown => session.setLiveMarkdown(markdown),
+          });
+          if (analysisResult.status === 'failed') {
+            await finish(analysisResult.answer);
+            return { status: 'failed', summary: analysisResult.answer };
+          }
+          const quickAddStocks = await this.stocks.filterQuickAddStocks(
+            [analysisResult.stock],
+            requesterOpenId,
+            botOwnerOpenId,
+            scheduled,
+            session.signal,
+          );
+          await session.finishInPlace(analysisResult.fullMarkdown, quickAddStocks);
+          return { status: 'success', summary: analysisResult.summary };
+        } catch (error) {
+          session.signal.throwIfAborted();
+          console.error(`[任务 ${taskId}] 个股分析失败 ${failureDetails(error)}`);
+          const errMsg = deadline.signal.aborted
+            ? '个股分析总体超时（5 分钟内收敛保护），请稍后重试。'
+            : '个股分析失败，请检查 AKTools 服务或稍后重试。';
+          if (stage1Markdown) {
+            const cleanStage1 = stage1Markdown.replace(/\n+> ⏳[^\n]*$/u, '').trimEnd();
+            const degradedBody = `${cleanStage1}\n\n---\n> ⚠️ **后续公告深读或 AI 研判未能完成**（${errMsg}），以上已获取的基础数据完整保留。`;
+            await session.finishInPlace(degradedBody).catch(() => {});
+          } else {
+            await finish(errMsg).catch(() => {});
+          }
+          return { status: 'failed', summary: errMsg };
+        } finally {
+          clearTimeout(timer);
+        }
       }
 
       if (watchlistReview) {

@@ -20,6 +20,7 @@ config/schedules/
 !/tests/announcement-team.test.ts
 !/tests/watchlist-review.test.ts
 !/tests/us-report.test.ts
+!/tests/stock-analysis.test.ts
 /reports/
 /docs/
 /.scratch/

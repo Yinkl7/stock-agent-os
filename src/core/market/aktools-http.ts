@@ -12,6 +12,8 @@ const endpoints = z.enum([
   'stock_board_concept_spot_em', 'stock_board_concept_name_em', 'stock_board_concept_cons_em',
   'stock_balance_sheet_by_report_em', 'stock_profit_sheet_by_report_em',
   'stock_cash_flow_sheet_by_report_em', 'stock_financial_analysis_indicator_em',
+  'stock_zygc_em', 'stock_zyjs_ths', 'stock_main_stock_holder', 'stock_gdfx_top_10_em',
+  'stock_value_em', 'stock_fhps_detail_em', 'stock_zh_a_gdhs_detail_em', 'stock_research_report_em',
   'index_us_daily_sina', 'index_us_sox_em', 'stock_us_hist_sina',
 ]);
 type Endpoint = z.infer<typeof endpoints>;

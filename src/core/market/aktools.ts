@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { boardResult } from './aktools-board.js';
 import { AkDirectoryCache, resolveDirectoryName, type DirectorySnapshot } from './aktools-directory.js';
 import { AkDailyFlowCache } from './aktools-flows.js';
+import { AkStockAnalysisCache } from './aktools-analysis.js';
 import { AkUsMarketCache } from './aktools-us.js';
 import { code, day, text } from './aktools-fields.js';
 import { AkHttp } from './aktools-http.js';
 import { onLimit, pivot, requireFields, type Read } from './aktools-shared.js';
 import { addNotices, orderedNotices } from './notice-slots.js';
-import { AkError, type AkQuery, type AkResult, type AkRow, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type UsMarketSnapshot } from './types.js';
+import { AkError, type AkQuery, type AkResult, type AkRow, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type StockAnalysisSnapshot, type UsMarketSnapshot } from './types.js';
 
 export { collectNotices, noticeSchema } from './notice-slots.js';
 export type { AkQuery, AkResult, NoticeSlot } from './types.js';
@@ -194,6 +195,7 @@ export class AkTools {
   private readonly directoryCache = new AkDirectoryCache();
   private readonly flowCache = new AkDailyFlowCache();
   private readonly usCache = new AkUsMarketCache();
+  private readonly analysisCache = new AkStockAnalysisCache();
   constructor(private readonly options: Options = {}) {}
 
   async listStocks(signal?: AbortSignal): Promise<Stock[]> {
@@ -214,6 +216,15 @@ export class AkTools {
   ): Promise<UsMarketSnapshot> {
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     return this.usCache.load(symbols, port, timeoutMs, now, this.cooldown, signal, onProgress);
+  }
+
+  async fetchStockAnalysisSnapshot(
+    symbolCode: string,
+    fallbackName = symbolCode,
+    signal?: AbortSignal,
+  ): Promise<StockAnalysisSnapshot> {
+    const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
+    return this.analysisCache.load(symbolCode, fallbackName, port, timeoutMs, now, this.cooldown, signal);
   }
 
   async query(input: AkQuery, signal?: AbortSignal): Promise<AkResult[]> {

@@ -33,6 +33,7 @@ export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementCo
   stockListPath?: string;
   schedulePath?: string;
   usReportDir?: string;
+  stockAnalysisDir?: string;
 };
 
 export function defaultBotOwnerEnvName(botId: string): string {
@@ -80,6 +81,7 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     stockListPath: resolve(baseDirectory, 'config/stocks/owner.json'),
     schedulePath: resolve(baseDirectory, 'config/schedules/owner.json'),
     usReportDir: resolve(baseDirectory, 'reports/us-daily'),
+    stockAnalysisDir: resolve(baseDirectory, 'reports/stock-analysis'),
   };
 }
 

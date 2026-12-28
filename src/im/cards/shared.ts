@@ -40,6 +40,10 @@ export function escapeFeishuMarkdown(value: string): string {
   return value.replace(/<(?=\/?[A-Za-z][^>]*>)/g, '<&zwj;');
 }
 
+export function estimateCardBytes(card: CardJson): number {
+  return Buffer.byteLength(JSON.stringify(card), 'utf8');
+}
+
 export function buildQuickAddElements(stocks?: StockCardEntry[]): Record<string, unknown>[] {
   if (!stocks?.length) return [];
   const unique: StockCardEntry[] = [];

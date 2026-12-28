@@ -31,6 +31,141 @@ export interface UsMarketSnapshot {
   quotes: Record<string, UsDailyQuote | undefined>;
 }
 
+export type StockSectionState<T> =
+  | { status: 'ok'; data: T; source: string }
+  | { status: 'empty'; source?: string }
+  | { status: 'error'; reason: string; source?: string };
+
+export interface StockCompanyProfile {
+  companyName: string;
+  englishName?: string;
+  formerName?: string;
+  code: string;
+  name: string;
+  market?: string;
+  industry?: string;
+  indices?: string;
+  legalRep?: string;
+  registeredCapital?: string;
+  foundedDate?: string;
+  listedDate?: string;
+  website?: string;
+  registeredAddress?: string;
+  officeAddress?: string;
+  mainBusiness?: string;
+  businessScope?: string;
+  introduction?: string;
+}
+
+export interface BusinessSegmentItem {
+  category: string;
+  name: string;
+  revenueYuan?: number;
+  revenueRatioPct?: number;
+  grossMarginPct?: number;
+}
+
+export interface BusinessComposition {
+  reportDate?: string;
+  items: BusinessSegmentItem[];
+  thsMainBusiness?: string;
+  thsProductTypes?: string;
+  thsProductNames?: string;
+}
+
+export interface StockValuationSnapshot {
+  date?: string;
+  close?: number;
+  changePct?: number;
+  totalMarketCapYuan?: number;
+  floatMarketCapYuan?: number;
+  peTtm?: number;
+  peStatic?: number;
+  pb?: number;
+  ps?: number;
+  peg?: number;
+  dividendPeriod?: string;
+  dividendPlan?: string;
+  dividendYieldPct?: number;
+  exDividendDate?: string;
+}
+
+export interface FinancialPeriodMetrics {
+  reportDate: string;
+  reportType?: string;
+  revenueYuan?: number;
+  revenueYoyPct?: number;
+  netProfitYuan?: number;
+  netProfitYoyPct?: number;
+  roePct?: number;
+  grossMarginPct?: number;
+  netMarginPct?: number;
+  debtRatioPct?: number;
+  eps?: number;
+  bps?: number;
+  ocfPerShare?: number;
+}
+
+export interface ShareholderEntry {
+  rank: number;
+  name: string;
+  shareType?: string;
+  shares?: number;
+  ratioPct?: number;
+  changeText?: string;
+  changeRatioPct?: number;
+}
+
+export interface TopShareholdersSnapshot {
+  reportDate: string;
+  announceDate?: string;
+  totalRatioPct?: number;
+  shareholderCount?: number;
+  avgShares?: number;
+  items: ShareholderEntry[];
+}
+
+export interface ShareholderCountPoint {
+  date: string;
+  count: number;
+  prevCount?: number;
+  change?: number;
+  changePct?: number;
+  avgHoldingValueYuan?: number;
+  avgHoldingShares?: number;
+}
+
+export interface DailyFlowPoint {
+  date: string;
+  close?: number;
+  changePct?: number;
+  mainNetYuan: number;
+  mainNetPct?: number;
+}
+
+export interface ResearchReportItem {
+  date: string;
+  institution: string;
+  rating?: string;
+  title: string;
+  forecasts: { year: string; eps?: number; pe?: number }[];
+}
+
+export interface StockAnalysisSnapshot {
+  code: string;
+  name: string;
+  fetchedAt: string;
+  sources: string[];
+  profile: StockSectionState<StockCompanyProfile>;
+  business: StockSectionState<BusinessComposition>;
+  valuation: StockSectionState<StockValuationSnapshot>;
+  financials: StockSectionState<FinancialPeriodMetrics[]>;
+  shareholders: StockSectionState<TopShareholdersSnapshot>;
+  holderCounts: StockSectionState<ShareholderCountPoint[]>;
+  fundFlows: StockSectionState<DailyFlowPoint[]>;
+  researchReports: StockSectionState<ResearchReportItem[]>;
+}
+
 export class AkError extends Error {
   constructor(
     readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
@@ -90,4 +225,9 @@ export interface StockDataClient {
     signal?: AbortSignal,
     onProgress?: (done: number, total: number) => void,
   ): Promise<UsMarketSnapshot>;
+  fetchStockAnalysisSnapshot?(
+    code: string,
+    name?: string,
+    signal?: AbortSignal,
+  ): Promise<StockAnalysisSnapshot>;
 }

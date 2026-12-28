@@ -1,4 +1,4 @@
-export { splitMarkdownAnswer, type CardJson, type StockCardEntry } from './cards/shared.js';
+export { estimateCardBytes, splitMarkdownAnswer, type CardJson, type StockCardEntry } from './cards/shared.js';
 export { buildHelpCard, type HelpCardInput, type HelpCardSection } from './cards/help.js';
 export {
   buildAnswerContinuationCard,

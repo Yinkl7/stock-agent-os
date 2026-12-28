@@ -93,6 +93,31 @@ export function decodeClaude(output: string): Action {
   const envelope = z.object({ type: z.literal('result'), is_error: z.literal(false), structured_output: z.unknown() }).parse(JSON.parse(output));
   return parseAction(envelope.structured_output);
 }
+export function decodeClaudeStructured(output: string): Action {
+  const envelope = z.object({
+    type: z.literal('result'),
+    is_error: z.literal(false),
+    structured_output: z.unknown().optional(),
+    result: z.string().optional(),
+  }).parse(JSON.parse(output));
+  if (envelope.structured_output !== undefined) {
+    return { action: 'reply', text: JSON.stringify(envelope.structured_output), targetBotId: '', instruction: '' };
+  }
+  const rawResult = envelope.result?.trim() ?? '';
+  if (!rawResult) throw new Error('missing structured_output');
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(rawResult);
+  let jsonCandidate = fenced?.[1]?.trim() ?? rawResult;
+  if (!jsonCandidate.startsWith('{') && !jsonCandidate.startsWith('[')) {
+    const start = jsonCandidate.indexOf('{');
+    const end = jsonCandidate.lastIndexOf('}');
+    if (start >= 0 && end > start) jsonCandidate = jsonCandidate.slice(start, end + 1).trim();
+  }
+  const parsed: unknown = JSON.parse(jsonCandidate);
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('invalid structured result text');
+  }
+  return { action: 'reply', text: JSON.stringify(parsed), targetBotId: '', instruction: '' };
+}
 export function decodeAgyStructured(output: string): { action: Action; conversationId?: string } {
   const envelope = z.object({
     status: z.literal('SUCCESS'),
@@ -337,12 +362,7 @@ export function createRunner(
           if (reply) return reply;
           if (!plainRetry) throw new Error('empty plain text');
         } else if (profile.mode === 'structured_json') {
-          const envelope = z.object({
-            type: z.literal('result'),
-            is_error: z.literal(false),
-            structured_output: z.unknown().refine(value => value !== undefined, 'missing structured_output'),
-          }).parse(JSON.parse(output));
-          return { action: 'reply', text: JSON.stringify(envelope.structured_output), targetBotId: '', instruction: '' };
+          return decodeClaudeStructured(output);
         } else {
           return bot.defaultCli === 'claude' ? decodeClaude(output) : decodeCodex(output);
         }

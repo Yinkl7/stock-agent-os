@@ -1,6 +1,7 @@
 import {
   buildQuickAddElements,
   escapeFeishuMarkdown,
+  splitMarkdownAnswer,
   type CardJson,
   type StockCardEntry,
 } from './shared.js';
@@ -32,10 +33,16 @@ function formatDuration(durationMs: number): string {
   return remainingSeconds ? `${minutes} 分 ${remainingSeconds} 秒` : `${minutes} 分钟`;
 }
 
+function toMarkdownElements(content: string): Record<string, unknown>[] {
+  const escaped = escapeFeishuMarkdown(content);
+  const chunks = Array.from(escaped).length > 3_500 ? splitMarkdownAnswer(escaped, 3_500) : [escaped];
+  return chunks.map(chunk => ({ tag: 'markdown', content: chunk }));
+}
+
 export function buildTaskCard(options: TaskCardOptions): CardJson {
   const style = statusStyle[options.status];
-  const content = escapeFeishuMarkdown(options.status === 'success' ? options.answer ?? options.detail : options.detail);
-  const elements: Record<string, unknown>[] = [{ tag: 'markdown', content }];
+  const content = options.status === 'success' ? options.answer ?? options.detail : options.detail;
+  const elements: Record<string, unknown>[] = toMarkdownElements(content);
 
   if (options.durationMs !== undefined) {
     const label = options.status === 'running' ? '执行了' : '耗时';
@@ -68,7 +75,7 @@ export function buildAnswerContinuationCard(
   quickAddStocks?: StockCardEntry[],
 ): CardJson {
   const elements: Record<string, unknown>[] = [
-    { tag: 'markdown', content: escapeFeishuMarkdown(answer) },
+    ...toMarkdownElements(answer),
     ...buildQuickAddElements(quickAddStocks),
   ];
   return {
@@ -81,7 +88,7 @@ export function buildAnswerContinuationCard(
 
 export function buildStockDataCard(title: string, answer: string, quickAddStocks?: StockCardEntry[]): CardJson {
   const elements: Record<string, unknown>[] = [
-    { tag: 'markdown', content: escapeFeishuMarkdown(answer) },
+    ...toMarkdownElements(answer),
     ...buildQuickAddElements(quickAddStocks),
   ];
   return {

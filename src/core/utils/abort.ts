@@ -20,3 +20,25 @@ export function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Pro
     );
   });
 }
+
+export function delayAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+    });
+  }
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
