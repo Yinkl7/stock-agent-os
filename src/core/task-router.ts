@@ -27,6 +27,37 @@ export type ResolvedTask =
 
 export type RunnableTask = Exclude<ResolvedTask, { kind: 'rejected' }>;
 
+const WATCHLIST_NOTICE_KEYWORDS = /(?:我的?)?(?:股票)?(?:清单|自选股?|持仓|关注列表|列表)(?:里|中)?/u;
+const WATCHLIST_NOTICE_LOOKUP = /(?:查询一下|查询|查一下|查看|查|看看|今天|今日|昨天|昨日|有哪些|有什么)/u;
+const LEADING_ANALYSIS_PREFIX = /^(?:(?:请|帮我|麻烦|试着|深入)?(?:分析一下|分析下|分析|研判一下|研判下|研判|点评一下|点评|解读一下|解读|评估一下|评估|看看|了解)\s*)+/u;
+const TRAILING_ANALYSIS_SUFFIX = /(?:[，,、]?\s*(?:并|并且|再|然后|以及)?\s*(?:结合.*?)?(?:请|帮我|麻烦)?(?:进行|做|给出|撰写)?\s*(?:深入)?(?:分析|影响|研判|风险|解读|点评|怎么看|怎么样|看看|了解一下|前景|机会|展望)[\s\S]*)$/u;
+
+export function stripAnalysisWrappers(text: string): string {
+  return text
+    .trim()
+    .replace(LEADING_ANALYSIS_PREFIX, '')
+    .replace(TRAILING_ANALYSIS_SUFFIX, '')
+    .trim();
+}
+
+export function sanitizeNoticeQuery(text: string): string {
+  return stripAnalysisWrappers(text)
+    .replace(/(?:(?:以及|和|与|及|还有|加上|配合)\s*)?(?:近期|最近|最新)?(?<!\d)\d{4}\s*(?:年\s*)?(?:[一二三四1-4]季(?:度)?报|半年报|中报|年报)/gu, ' ')
+    .replace(/(?:(?:以及|和|与|及|还有|加上|配合)\s*)?(?:近期|最近|最新)?(?:行业)?(?:财报|年报|季报|利润表|资产负债表|现金流|营业收入|营收|净利润|板块|成分股|所属行业|新闻|资讯|动态|政策|背景)(?:\s*(?:和|与|及|以及|情况|表现|数据))*/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isWatchlistNoticeScope(text: string): boolean {
+  if (!text.includes('公告')) return false;
+  if (WATCHLIST_NOTICE_KEYWORDS.test(text)) return true;
+  if (!WATCHLIST_NOTICE_LOOKUP.test(text)) return false;
+  if (/(?<!\d)\d{6}(?!\d)/.test(text)) return false;
+  const cleaned = sanitizeNoticeQuery(text);
+  const parsed = parseStockDataRequest(cleaned);
+  return !(parsed?.kind === 'notices' && parsed.targets.length > 0);
+}
+
 export function crossBotCommandRedirect(botId: string, text: string): string | undefined {
   if (botId !== 'stock-assistant' && isWatchlistReviewCommand(text)) {
     return '自选股盘后复盘由股票助手负责，请直接向股票助手发送 `/复盘`（或“复盘”），也可使用 `/定时添加 工作日 15:30 复盘`。';
@@ -115,7 +146,7 @@ export async function resolveTaskRoute(params: {
     ? dataQuery
     : undefined;
   const listNotice = forceListNotice
-    || (!usDailyReport && news && !stockLookup && !directNotice && /公告/.test(goal) && !!botOwnerOpenId);
+    || (!usDailyReport && news && !stockLookup && !directNotice && isWatchlistNoticeScope(goal) && !!botOwnerOpenId);
   const watchlistReview = forceWatchlistReview
     || (botId === 'stock-assistant' && !listNotice && !usDailyReport && isWatchlistReviewRequest(goal));
 
@@ -204,7 +235,7 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
       };
     case 'dispatch':
       return {
-        initialDetail: '正在处理',
+        initialDetail: '正在由 CEO 助理拆解任务并调度成员执行...',
         fallbackOnCardError: scheduled,
         allowCard: true,
         sendTextAckWhenNoCard: true,

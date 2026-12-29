@@ -1,5 +1,31 @@
 import { z } from 'zod';
 
+export type EvidenceKind = 'web_search' | 'aktools_data' | 'announcement';
+
+export interface EvidenceItem {
+  id: string;
+  kind: EvidenceKind;
+  code?: string;
+  title: string;
+  summary: string;
+  url?: string;
+  publishedAt?: string;
+  fetchedAt: string;
+  sourceLabel: string;
+}
+
+export interface EvidenceBundle {
+  createdAt: string;
+  items: EvidenceItem[];
+  gaps: string[];
+}
+
+export interface CeoSynthesisOutput {
+  conclusionSummary: string;
+  analysisPoints: Array<{ point: string; refs: string[] }>;
+  uncertainties: string[];
+}
+
 export interface Evidence {
   called: boolean;
   failed: boolean;
@@ -209,4 +235,100 @@ export function jointAnswer(report: SearchReport, analysis: string) {
   }
   return ['**已知事实**', renderNews(report), '**可能影响（推断）**', conclusions.join('\n') || '暂无可追溯的分析。',
     '**未知信息**', unknown.join('\n') || '实际影响及因果关系仍待核实。'].join('\n\n');
+}
+
+function stripUntrustedLinks(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1')
+    .replace(/(?:https?:\/\/|www\.|javascript:|data:)\S+/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function safeMarkdownUrl(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+  } catch {
+    return undefined;
+  }
+}
+
+function renderEvidenceItemBlock(item: EvidenceItem): string {
+  const safeUrl = item.url ? safeMarkdownUrl(item.url) : undefined;
+  const header = safeUrl
+    ? `【${item.id}】[${plain(item.title)}](${safeUrl})`
+    : `【${item.id}】${plain(item.title)}`;
+  const body = item.kind === 'aktools_data' ? item.summary.trim() : stripUntrustedLinks(item.summary);
+  const metaParts = [
+    `来源：${plain(item.sourceLabel)}`,
+    `发布时间：${item.publishedAt ? plain(item.publishedAt) : '未知'}`,
+    `获取时间：${plain(item.fetchedAt)}`,
+  ];
+  return [header, body, metaParts.join(' ｜ ')].filter(Boolean).join('\n');
+}
+
+export function renderEvidenceBundle(bundle: EvidenceBundle): string {
+  const lines: string[] = [];
+  if (bundle.createdAt) {
+    lines.push(`核对时间 ${bundle.createdAt}`);
+  }
+  lines.push(`本次共整理 ${bundle.items.length} 项已核实客观证据。`);
+  const sections: Array<{ heading: string; items: EvidenceItem[] }> = [
+    { heading: '### 联网公开资讯（[S*]）', items: bundle.items.filter(item => item.kind === 'web_search') },
+    { heading: '### AKTools 结构化数据与行情（[D*]）', items: bundle.items.filter(item => item.kind === 'aktools_data') },
+    { heading: '### 官方/转载公告摘要（[N*]）', items: bundle.items.filter(item => item.kind === 'announcement') },
+  ];
+  for (const section of sections) {
+    if (!section.items.length) continue;
+    lines.push(section.heading);
+    for (const item of section.items) {
+      lines.push(renderEvidenceItemBlock(item));
+    }
+  }
+  if (bundle.gaps.length) {
+    lines.push(`### 资料缺口提示\n${bundle.gaps.map(gap => `- ${plain(gap)}`).join('\n')}`);
+  }
+  return lines.join('\n\n');
+}
+
+export function renderStructuredJointAnswer(bundle: EvidenceBundle, synthesis: CeoSynthesisOutput): string {
+  const validIds = new Set(bundle.items.map(item => item.id));
+  const verifiedAnalysis: string[] = [];
+  const movedUncertainties: string[] = [];
+
+  for (const entry of synthesis.analysisPoints) {
+    const cleanPoint = stripUntrustedLinks(entry.point);
+    if (!cleanPoint) continue;
+    const refs = [...new Set(entry.refs.map(ref => ref.replace(/^[\[【]|[\]】]$/g, '').trim()).filter(Boolean))];
+    if (!refs.length) {
+      movedUncertainties.push(`缺少来源依据 · ${plain(cleanPoint)}`);
+      continue;
+    }
+    const invalidRef = refs.find(ref => !validIds.has(ref));
+    if (invalidRef) {
+      movedUncertainties.push(`引用编号未核实（${invalidRef}） · ${plain(cleanPoint)}`);
+      continue;
+    }
+    const badges = refs.map(ref => `【${ref}】`).join('');
+    verifiedAnalysis.push(`- ${cleanPoint} ${badges}`);
+  }
+
+  const allUncertainties = [...new Set([
+    ...synthesis.uncertainties
+      .map(item => plain(stripUntrustedLinks(item)))
+      .filter(Boolean)
+      .map(item => `- ${item}`),
+    ...bundle.gaps.map(gap => `- 资料缺口：${plain(gap)}`),
+    ...movedUncertainties.map(item => `- ${item}`),
+  ])];
+  const conclusionSummary = stripUntrustedLinks(synthesis.conclusionSummary) || '已核实结论见下文来源。';
+
+  return [
+    `**结论摘要**\n\n${conclusionSummary}`,
+    `**已查证事实与来源**\n\n${renderEvidenceBundle(bundle)}`,
+    `**专业分析与推理依据**\n\n${verifiedAnalysis.join('\n') || '暂无可追溯至已核实来源的分析结论。'}`,
+    `**未确认事项与分析局限**\n\n${allUncertainties.join('\n') || '- 实际影响及后续演变仍待进一步公告与数据验证。'}`,
+  ].join('\n\n');
 }

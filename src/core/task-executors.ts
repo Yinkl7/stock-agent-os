@@ -12,8 +12,10 @@ import {
 import { runDispatchLoop } from './dispatch.js';
 import { queryStockData } from './market/stock-data.js';
 import type { Stock, StockDataClient } from './market/types.js';
+import { executeMemberCapability } from './member-capabilities.js';
+import { renderEvidenceBundle } from './news.js';
 import type { SearchReport } from './news.js';
-import type { RunAi, TaskExecutionResult } from './protocol.js';
+import type { EvidenceBundle, RunAi, TaskExecutionResult } from './protocol.js';
 import { runWatchlistReview } from './review/index.js';
 import type { StockModule } from './stocks/index.js';
 import type { RunnableTask } from './task-router.js';
@@ -273,24 +275,100 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
       });
     }
 
-    case 'dispatch':
-      return runDispatchLoop({
-        taskId: ctx.taskId,
-        bot: ctx.bot,
-        leader: ctx.bot.id === ctx.config.teamLeader,
-        bots: ctx.config.bots,
-        enabledBots: ctx.enabledBots,
-        maxDispatches: ctx.config.maxDispatches,
-        goal: ctx.goal,
-        now: ctx.now,
-        signal: ctx.session.signal,
-        useCard: ctx.useCard,
-        runAi: ctx.runAi,
-        finish: answer => ctx.finish(answer),
-        updateProgress: progress => ctx.session.updateProgress(progress),
-        sendText: text => ctx.delivery.sendText(text),
-        setStage: ctx.setStage,
-        onSearch: ctx.onSearch,
-      });
+    case 'dispatch': {
+      const timeoutMs = Math.min(ctx.config.cliTimeoutMs, 300_000);
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), timeoutMs);
+      const boundedSignal = AbortSignal.any([ctx.session.signal, deadline.signal]);
+      const collectedCandidates = new Map<string, Stock>();
+      let latestEvidence: EvidenceBundle | undefined;
+      let latestSearch = false;
+      let delivered = false;
+      let currentStage = 'ceo_cli';
+
+      const finishIdempotent = async (answer: string) => {
+        if (delivered) return;
+        delivered = true;
+        const candidates = collectedCandidates.size ? [...collectedCandidates.values()] : undefined;
+        return ctx.finish(answer, candidates);
+      };
+
+      try {
+        return await runDispatchLoop({
+          taskId: ctx.taskId,
+          bot: ctx.bot,
+          leader: ctx.bot.id === ctx.config.teamLeader,
+          bots: ctx.config.bots,
+          enabledBots: ctx.enabledBots,
+          maxDispatches: ctx.config.maxDispatches,
+          goal: ctx.goal,
+          now: ctx.now,
+          signal: boundedSignal,
+          useCard: ctx.useCard,
+          runAi: ctx.runAi,
+          finish: finishIdempotent,
+          updateProgress: progress => ctx.session.updateProgress(progress),
+          sendText: text => ctx.delivery.sendText(text),
+          setStage: nextStage => {
+            currentStage = nextStage;
+            ctx.setStage(nextStage);
+          },
+          onSearch: report => {
+            latestSearch = true;
+            ctx.onSearch(report);
+          },
+          requesterOpenId: ctx.requesterOpenId,
+          botOwnerOpenId: ctx.botOwnerOpenId,
+          enforceOwner: !ctx.scheduled,
+          executeMember: call => executeMemberCapability({
+            ...call,
+            bots: ctx.config.bots,
+            stockData: ctx.stockData,
+            announcementReader: ctx.announcementReader,
+            stockStore: ctx.stocks.store,
+            runAi: ctx.runAi,
+            reportDir: ctx.config.stockAnalysisDir ?? resolve('reports/stock-analysis'),
+            announcementConcurrency: ctx.config.announcementConcurrency ?? 2,
+          }),
+          onEvidence: bundle => {
+            latestEvidence = bundle;
+          },
+          onCandidates: stocks => {
+            for (const stock of stocks) {
+              if (stock.code && !collectedCandidates.has(stock.code)) {
+                collectedCandidates.set(stock.code, stock);
+              }
+            }
+          },
+        });
+      } catch (error) {
+        ctx.session.signal.throwIfAborted();
+        if (delivered) {
+          return { status: 'failed', summary: '协作任务异常（已交付结果）' };
+        }
+        if (deadline.signal.aborted) {
+          console.error(`[任务 ${ctx.taskId}] 协作任务超时 stage=${currentStage} ${failureDetails(error)}`);
+          const timeoutBody = latestEvidence?.items.length
+            ? `${renderEvidenceBundle(latestEvidence)}\n\n> ⚠️ 团队协作总体超时（5 分钟收敛保护），以上保留已核实的客观事实与数据来源，尚未完成全部联合研判。`
+            : '团队协作总体超时（5 分钟收敛保护），请缩小问题范围后重试。';
+          await finishIdempotent(timeoutBody).catch(finishError => {
+            console.error(`[任务 ${ctx.taskId}] 超时兜底回复发送失败 ${failureDetails(finishError)}`);
+          });
+          return { status: 'failed', summary: '协作任务超时' };
+        }
+        const hasStructuredEvidence = Boolean(latestEvidence?.items.some(item => item.kind !== 'web_search'));
+        if (latestEvidence?.items.length && (!latestSearch || hasStructuredEvidence)) {
+          console.error(`[任务 ${ctx.taskId}] 协作下游失败 stage=${currentStage} ${failureDetails(error)}`);
+          const degradedBody = `${renderEvidenceBundle(latestEvidence)}\n\n> ⚠️ 后续成员分析或汇总未能完成，以上保留已核实的客观事实与数据来源。`;
+          await finishIdempotent(degradedBody).catch(finishError => {
+            console.error(`[任务 ${ctx.taskId}] 降级保留证据回复发送失败 ${failureDetails(finishError)}`);
+          });
+          return { status: 'failed', summary: '后续分析未能完成' };
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 }

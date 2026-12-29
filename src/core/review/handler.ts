@@ -97,7 +97,7 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     '1. 整体强弱、涨跌结构与资金流向特征；',
     '2. 点评 2～3 只重点领涨、领跌或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
     '3. 给出下一交易日可跟踪的观察要点（量能、关键波动或需核查事项，不提供买卖建议）。',
-    '输出严格遵循 JSON schema，包含 action、text、targetBotId、instruction 四个字段。必须输出 action="reply"，targetBotId=""，instruction=""，并将点评正文放入 text。',
+    '输出严格遵循 JSON schema，包含 action、text、targetBotId、instruction、capability 五个字段。必须输出 action="reply"，targetBotId=""，instruction=""，capability=""，并将点评正文放入 text。',
     JSON.stringify(payload),
   ].join('\n\n');
 }
@@ -111,7 +111,13 @@ export async function runWatchlistReview(params: {
   runAi: RunAi;
   signal: AbortSignal;
   onProgress?: (detail: string) => void;
-}): Promise<{ status: 'success' | 'failed'; answer: string }> {
+}): Promise<{
+  status: 'success' | 'failed';
+  answer: string;
+  dataText?: string;
+  commentaryText?: string;
+  emptyWatchlist?: boolean;
+}> {
   const { bot, goal, now, stockStore, stockData, runAi, signal, onProgress } = params;
   signal.throwIfAborted();
 
@@ -120,7 +126,11 @@ export async function runWatchlistReview(params: {
     return { status: 'failed', answer: '股票清单读取失败，请检查清单文件。' };
   }
   if (!stocks.length) {
-    return { status: 'success', answer: '当前个人股票清单为空，无法生成盘后复盘。请先向资讯助手发送 `/股票添加 贵州茅台 宁德时代` 或自选股截图导入后再试。' };
+    return {
+      status: 'success',
+      emptyWatchlist: true,
+      answer: '当前个人股票清单为空，无法生成盘后复盘。请先向资讯助手发送 `/股票添加 贵州茅台 宁德时代` 或自选股截图导入后再试。',
+    };
   }
 
   const today = SHANGHAI_DATE.format(now);
@@ -175,9 +185,12 @@ export async function runWatchlistReview(params: {
     const aiResult = await runAi(bot, buildReviewPrompt(bot, summary, now), signal, now, goal);
     signal.throwIfAborted();
     if (aiResult.action === 'reply' && aiResult.text.trim()) {
+      const commentary = aiResult.text.trim();
       return {
         status: 'success',
-        answer: `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${aiResult.text.trim()}`,
+        answer: `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${commentary}`,
+        dataText: dataSection,
+        commentaryText: commentary,
       };
     }
   } catch (error) {
@@ -188,5 +201,6 @@ export async function runWatchlistReview(params: {
   return {
     status: 'success',
     answer: `${dataSection}\n\n> 注：AI 复盘点评暂未生成，以上盘后数据已完整核对。`,
+    dataText: dataSection,
   };
 }
