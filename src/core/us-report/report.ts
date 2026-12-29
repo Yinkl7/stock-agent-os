@@ -9,6 +9,73 @@ import {
   type UsNamedSymbol,
 } from './catalog.js';
 
+export const agyUsReportSchema = z.strictObject({
+  fullMarkdown: z.string().trim().min(1),
+  feishuBrief: z.string().trim().min(1),
+  summary: z.strictObject({
+    tradingDateLabel: z.string().trim(),
+    sp500: z.string().trim(),
+    nasdaq: z.string().trim(),
+    dow: z.string().trim(),
+    xlk: z.string().trim(),
+    topSector: z.string().trim(),
+    bottomSector: z.string().trim(),
+    highlights: z.string().trim(),
+  }),
+});
+
+export type AgyUsReportOutput = z.infer<typeof agyUsReportSchema>;
+
+function clipText(value: string, maxChars: number, fallback = ''): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+export function parseAgyUsReportOutput(raw: unknown): AgyUsReportOutput {
+  const parsed = agyUsReportSchema.parse(raw);
+  return {
+    fullMarkdown: clipText(parsed.fullMarkdown, 40_000),
+    feishuBrief: clipText(parsed.feishuBrief, 16_000),
+    summary: {
+      tradingDateLabel: clipText(parsed.summary.tradingDateLabel, 120, '暂无数据'),
+      sp500: clipText(parsed.summary.sp500, 100, '暂无数据'),
+      nasdaq: clipText(parsed.summary.nasdaq, 100, '暂无数据'),
+      dow: clipText(parsed.summary.dow, 100, '暂无数据'),
+      xlk: clipText(parsed.summary.xlk, 100, '暂无数据'),
+      topSector: clipText(parsed.summary.topSector, 120, '暂无数据'),
+      bottomSector: clipText(parsed.summary.bottomSector, 120, '暂无数据'),
+      highlights: clipText(parsed.summary.highlights, 260, '已完成美股日报汇总'),
+    },
+  };
+}
+
+export const agyUsReportJsonSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    fullMarkdown: { type: 'string', description: '当天完整结构化 Markdown 日报正文（YYYY-MM-DD.md）' },
+    feishuBrief: { type: 'string', description: '用于飞书卡片推送的精简精华版简报（含三大指数、10件大事、11大板块表现与科技重点个股）' },
+    summary: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        tradingDateLabel: { type: 'string', description: '对应美股交易日（如休市可注明休市说明）' },
+        sp500: { type: 'string', description: 'S&P 500 涨跌幅及收盘点位，例如 -0.16% (7,418.97)' },
+        nasdaq: { type: 'string', description: 'Nasdaq 涨跌幅及收盘点位' },
+        dow: { type: 'string', description: 'Dow Jones 涨跌幅及收盘点位' },
+        xlk: { type: 'string', description: '科技板块 XLK 涨跌幅及收盘价' },
+        topSector: { type: 'string', description: '领涨板块名称、代码与涨跌幅' },
+        bottomSector: { type: 'string', description: '垫底板块名称、代码与涨跌幅' },
+        highlights: { type: 'string', description: '单行核心要点摘要（不含换行，不超过 120 字）' },
+      },
+      required: ['tradingDateLabel', 'sp500', 'nasdaq', 'dow', 'xlk', 'topSector', 'bottomSector', 'highlights'],
+    },
+  },
+  required: ['fullMarkdown', 'feishuBrief', 'summary'],
+};
+
 export const usNewsSchema = z.strictObject({
   marketStatusNote: z.string().trim().min(1).max(600),
   vixSummary: z.string().trim().max(240),
@@ -406,4 +473,32 @@ export function buildSummaryRow(
   );
 
   return `| ${data.nyDate} | ${escapeTableCell(tradingLabel)} | ${spCell} | ${ndxCell} | ${djiCell} | ${xlkCell} | ${topCell} | ${bottomCell} | ${highlight} | [${reportFileName}](./${reportFileName}) |`;
+}
+
+export function buildAgySummaryRow(
+  nyDate: string,
+  summary: AgyUsReportOutput['summary'],
+  reportFileName: string,
+): string {
+  return `| ${nyDate} | ${escapeTableCell(summary.tradingDateLabel)} | ${escapeTableCell(summary.sp500)} | ${escapeTableCell(summary.nasdaq)} | ${escapeTableCell(summary.dow)} | ${escapeTableCell(summary.xlk)} | ${escapeTableCell(summary.topSector)} | ${escapeTableCell(summary.bottomSector)} | ${escapeTableCell(summary.highlights)} | [${reportFileName}](./${reportFileName}) |`;
+}
+
+export function finalizeAgyFeishuBrief(
+  feishuBrief: string,
+  reportPathLabel: string,
+  archiveNotice?: string,
+): string {
+  const cleaned = feishuBrief
+    .trim()
+    .replaceAll('\\$', '$')
+    .replace(/\[([^\]]+)\]\(\s*(?:javascript|data):[^)\n]*\)/gi, '$1')
+    .replace(/(?:javascript|data):\S+/gi, '')
+    .replace(/\n*📄\s*完整日报[：:][^\n]*$/u, '')
+    .trimEnd();
+  const suffixParts: string[] = [];
+  if (archiveNotice?.trim()) {
+    suffixParts.push(`> ⚠️ ${archiveNotice.trim()}`);
+  }
+  suffixParts.push(`📄 完整日报：\`${reportPathLabel}\``);
+  return `${cleaned}\n\n${suffixParts.join('\n\n')}`;
 }

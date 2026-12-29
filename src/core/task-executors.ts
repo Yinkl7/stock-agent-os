@@ -215,12 +215,15 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
     case 'us_daily_report': {
       ctx.setStage('us_daily_report');
       const reportDir = ctx.config.usReportDir ?? resolve('reports/us-daily');
+      const newsCli = ctx.config.usReportCli ?? 'agy';
       return runBoundedTask({
         taskId: ctx.taskId,
         label: '美股日报',
         timeoutMs: Math.min(ctx.config.cliTimeoutMs, 300_000),
         timeoutMessage: '美股日报生成超时，请稍后重试。',
-        errorMessage: '美股日报生成失败，请检查 AKTools 服务或稍后重试。',
+        errorMessage: newsCli === 'agy'
+          ? '美股日报生成失败，请检查 agy CLI 登录状态或稍后重试。'
+          : '美股日报生成失败，请检查 AKTools 服务或稍后重试。',
         session: ctx.session,
         finish: ctx.finish,
         work: signal => runUsDailyReport({
@@ -228,7 +231,7 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           goal: ctx.goal,
           now: ctx.now,
           reportDir,
-          newsCli: ctx.config.usReportCli ?? 'agy',
+          newsCli,
           stockData: ctx.stockData,
           runAi: ctx.runAi,
           signal,

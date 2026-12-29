@@ -213,7 +213,7 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
       };
     case 'us_daily_report':
       return {
-        initialDetail: '正在拉取美股指数、11 大板块与重点科技股行情，稍后将归档并推送简报。',
+        initialDetail: '正在通过 Antigravity (agy) 联网检索美股大盘、10 件大事、11 大板块与重点科技股，稍后将归档并推送简报。',
         fallbackOnCardError: true,
         allowCard: true,
         sendTextAckWhenNoCard: false,
