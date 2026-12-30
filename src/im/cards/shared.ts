@@ -44,16 +44,22 @@ export function estimateCardBytes(card: CardJson): number {
   return Buffer.byteLength(JSON.stringify(card), 'utf8');
 }
 
-export function buildQuickAddElements(stocks?: StockCardEntry[]): Record<string, unknown>[] {
+function uniqueQuickStocks(stocks: StockCardEntry[] | undefined, limit: number, sixDigitOnly = false): StockCardEntry[] {
   if (!stocks?.length) return [];
   const unique: StockCardEntry[] = [];
   const seen = new Set<string>();
   for (const stock of stocks) {
-    if (!stock.code || seen.has(stock.code)) continue;
-    seen.add(stock.code);
-    unique.push(stock);
-    if (unique.length >= 6) break;
+    const code = stock.code.trim();
+    if (!code || (sixDigitOnly && !/^\d{6}$/.test(code)) || seen.has(code)) continue;
+    seen.add(code);
+    unique.push({ code, name: stock.name.trim() });
+    if (unique.length >= limit) break;
   }
+  return unique;
+}
+
+export function buildQuickAddElements(stocks?: StockCardEntry[]): Record<string, unknown>[] {
+  const unique = uniqueQuickStocks(stocks, 6);
   if (!unique.length) return [];
   const elements: Record<string, unknown>[] = [{ tag: 'hr' }];
   for (let index = 0; index < unique.length; index += 3) {
@@ -78,4 +84,53 @@ export function buildQuickAddElements(stocks?: StockCardEntry[]): Record<string,
     });
   }
   return elements;
+}
+
+export function buildQuickActionElements(stocks?: StockCardEntry[]): Record<string, unknown>[] {
+  const unique = uniqueQuickStocks(stocks, 3, true);
+  if (!unique.length) return [];
+  return unique.map(stock => {
+    const label = stock.name ? `${stock.code} ${stock.name}` : stock.code;
+    return {
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: '8px',
+      columns: [
+        {
+          tag: 'column',
+          width: 'auto',
+          elements: [{
+            tag: 'button',
+            text: { tag: 'plain_text', content: `深度分析 ${label}` },
+            type: 'default',
+            behaviors: [{ type: 'callback', value: { action: 'stock_quick_analyze', code: stock.code } }],
+          }],
+        },
+        {
+          tag: 'column',
+          width: 'auto',
+          elements: [{
+            tag: 'button',
+            text: { tag: 'plain_text', content: `查近期公告 ${label}` },
+            type: 'default',
+            behaviors: [{ type: 'callback', value: { action: 'stock_quick_notices', code: stock.code } }],
+          }],
+        },
+      ],
+    };
+  });
+}
+
+export function buildStockFooterElements(
+  quickAddStocks?: StockCardEntry[],
+  quickActionStocks?: StockCardEntry[],
+): Record<string, unknown>[] {
+  const addElements = buildQuickAddElements(quickAddStocks);
+  const actionElements = buildQuickActionElements(quickActionStocks);
+  if (!addElements.length && !actionElements.length) return [];
+  if (addElements.length && actionElements.length) {
+    return [...addElements, ...actionElements];
+  }
+  if (addElements.length) return addElements;
+  return [{ tag: 'hr' }, ...actionElements];
 }

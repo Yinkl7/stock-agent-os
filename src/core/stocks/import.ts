@@ -129,6 +129,7 @@ export async function prepareImportDraft(params: {
     directory.resolveTokens(tokens, signal),
     stocks.list(),
   ]);
+  signal?.throwIfAborted();
   const currentCodes = new Set(currentList.map(item => item.code));
   const toAdd: Stock[] = [];
   const existing: Stock[] = [];

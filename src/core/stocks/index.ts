@@ -4,6 +4,7 @@ import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage
 import type { IncomingMessage } from '../../im/messages.js';
 import type { Stock, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
+import type { TaskSessionManager } from '../task-session.js';
 import { handleStockCardAction } from './card-actions.js';
 import { StockDirectory } from './directory.js';
 import { StockImportDraftStore } from './draft-store.js';
@@ -31,6 +32,9 @@ export class StockModule {
     runAi: RunAi;
     respond: (text: string) => Promise<void>;
     replyCard?: (card: CardJson) => Promise<string>;
+    updateCard?: (cardMessageId: string, card: CardJson) => Promise<void>;
+    sessions?: TaskSessionManager;
+    progressIntervalMs?: number;
     getMessage?: (messageId: string) => Promise<FetchedMessage | undefined>;
     downloadResource?: (messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal) => Promise<DownloadedResource>;
     acquireSlot?: () => (() => void) | undefined;
@@ -101,6 +105,27 @@ export class StockModule {
       if (existingCodes.has(candidate.code)) continue;
       const name = candidate.name.trim() || (await this.directory.lookupName(candidate.code, signal)) || candidate.code;
       result.push({ code: candidate.code, name });
+    }
+    return result;
+  }
+
+  selectQuickActionStocks(
+    candidates: Stock[],
+    requesterOpenId: string,
+    ownerOpenId: string | undefined,
+    scheduled: boolean,
+  ): StockCardEntry[] {
+    if (scheduled || !candidates.length || !ownerOpenId || requesterOpenId !== ownerOpenId) {
+      return [];
+    }
+    const result: StockCardEntry[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const code = candidate.code.trim();
+      if (!/^\d{6}$/.test(code) || seen.has(code)) continue;
+      seen.add(code);
+      result.push({ code, name: candidate.name.trim() });
+      if (result.length >= 3) break;
     }
     return result;
   }

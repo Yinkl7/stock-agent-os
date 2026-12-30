@@ -1,5 +1,5 @@
 import {
-  buildQuickAddElements,
+  buildStockFooterElements,
   escapeFeishuMarkdown,
   splitMarkdownAnswer,
   type CardJson,
@@ -16,6 +16,7 @@ export interface TaskCardOptions {
   answer?: string;
   durationMs?: number;
   quickAddStocks?: StockCardEntry[];
+  quickActionStocks?: StockCardEntry[];
 }
 
 const statusStyle: Record<TaskCardStatus, { label: string; template: string }> = {
@@ -56,7 +57,7 @@ export function buildTaskCard(options: TaskCardOptions): CardJson {
       behaviors: [{ type: 'callback', value: { action: 'cancel_task', taskId: options.taskId } }],
     });
   } else if (options.status === 'success') {
-    elements.push(...buildQuickAddElements(options.quickAddStocks));
+    elements.push(...buildStockFooterElements(options.quickAddStocks, options.quickActionStocks));
   }
 
   return {
@@ -73,10 +74,11 @@ export function buildAnswerContinuationCard(
   total: number,
   answer: string,
   quickAddStocks?: StockCardEntry[],
+  quickActionStocks?: StockCardEntry[],
 ): CardJson {
   const elements: Record<string, unknown>[] = [
     ...toMarkdownElements(answer),
-    ...buildQuickAddElements(quickAddStocks),
+    ...buildStockFooterElements(quickAddStocks, quickActionStocks),
   ];
   return {
     schema: '2.0',
@@ -86,10 +88,15 @@ export function buildAnswerContinuationCard(
   };
 }
 
-export function buildStockDataCard(title: string, answer: string, quickAddStocks?: StockCardEntry[]): CardJson {
+export function buildStockDataCard(
+  title: string,
+  answer: string,
+  quickAddStocks?: StockCardEntry[],
+  quickActionStocks?: StockCardEntry[],
+): CardJson {
   const elements: Record<string, unknown>[] = [
     ...toMarkdownElements(answer),
-    ...buildQuickAddElements(quickAddStocks),
+    ...buildStockFooterElements(quickAddStocks, quickActionStocks),
   ];
   return {
     schema: '2.0',

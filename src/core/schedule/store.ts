@@ -5,6 +5,7 @@ import { JsonStore } from '../storage/json-store.js';
 import { parseScheduleExpression, type ScheduleTimezone } from './time.js';
 
 export const MAX_SCHEDULES = 30;
+export const MAX_RECENT_RUNS = 10;
 export type ScheduleTaskType = 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'prompt';
 export type ScheduleRunStatus = TaskExecutionStatus;
 
@@ -13,6 +14,13 @@ const scheduleTargetSchema = z.strictObject({
   id: z.string().trim().min(1),
 });
 export type ScheduleTarget = z.infer<typeof scheduleTargetSchema>;
+
+const scheduleRunRecordSchema = z.strictObject({
+  ranAt: z.string().min(1),
+  status: z.enum(['success', 'failed', 'cancelled', 'skipped']),
+  summary: z.string().max(200).optional(),
+});
+export type ScheduleRunRecord = z.infer<typeof scheduleRunRecordSchema>;
 
 const scheduleItemSchema = z.strictObject({
   id: z.string().trim().min(1),
@@ -29,6 +37,7 @@ const scheduleItemSchema = z.strictObject({
   lastRunAt: z.string().min(1).optional(),
   lastStatus: z.enum(['success', 'failed', 'cancelled', 'skipped']).optional(),
   lastSummary: z.string().max(200).optional(),
+  recentRuns: z.array(scheduleRunRecordSchema).max(MAX_RECENT_RUNS).optional(),
 }).superRefine((item, ctx) => {
   if (item.taskType === 'prompt' && !item.prompt) {
     ctx.addIssue({ code: 'custom', message: '自定义指令任务必须包含 prompt' });
@@ -56,6 +65,17 @@ export interface NewScheduleInput {
   botId: string;
   prompt?: string;
   target: ScheduleTarget;
+}
+
+export interface ScheduleUpdatePatch {
+  name?: string;
+  timezone?: ScheduleTimezone;
+  expression?: string;
+  crons?: string[];
+  taskType?: ScheduleTaskType;
+  botId?: string;
+  prompt?: string;
+  target?: ScheduleTarget;
 }
 
 export class ScheduleStore {
@@ -149,14 +169,49 @@ export class ScheduleStore {
       if (index < 0) return { result: undefined };
       const { lastSummary: _prev, ...rest } = items[index]!;
       const trimmedSummary = summary ? summary.trim().slice(0, 200) : undefined;
+      const ranAtIso = ranAt.toISOString();
+      const newRecord: ScheduleRunRecord = {
+        ranAt: ranAtIso,
+        status,
+        ...(trimmedSummary ? { summary: trimmedSummary } : {}),
+      };
+      const recentRuns = [newRecord, ...(rest.recentRuns ?? [])].slice(0, MAX_RECENT_RUNS);
       const next = items.slice();
       next[index] = {
         ...rest,
-        lastRunAt: ranAt.toISOString(),
+        lastRunAt: ranAtIso,
         lastStatus: status,
         ...(trimmedSummary ? { lastSummary: trimmedSummary } : {}),
+        recentRuns,
       };
       return { next, result: undefined };
+    });
+  }
+
+  update(id: string, patch: ScheduleUpdatePatch): Promise<ScheduleItem | undefined> {
+    return this.store.update(items => {
+      const index = items.findIndex(item => item.id === id.trim());
+      if (index < 0) return { result: undefined };
+      const current = items[index]!;
+      const nextTaskType = patch.taskType ?? current.taskType;
+      const nextPrompt = nextTaskType === 'prompt'
+        ? (patch.prompt ?? current.prompt)?.trim()
+        : undefined;
+      const { prompt: _oldPrompt, ...base } = current;
+      const updated = scheduleItemSchema.parse({
+        ...base,
+        name: (patch.name ?? current.name).trim(),
+        timezone: patch.timezone ?? current.timezone,
+        expression: patch.expression ?? current.expression,
+        crons: patch.crons ?? current.crons,
+        taskType: nextTaskType,
+        botId: patch.botId ?? current.botId,
+        target: patch.target ?? current.target,
+        ...(nextPrompt ? { prompt: nextPrompt } : {}),
+      });
+      const next = items.slice();
+      next[index] = updated;
+      return { next, result: updated };
     });
   }
 }

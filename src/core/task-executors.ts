@@ -100,8 +100,14 @@ async function executeStockLookup(ctx: TaskExecutionContext): Promise<TaskExecut
       ctx.scheduled,
       ctx.session.signal,
     );
-    if (quickAddStocks.length) {
-      const sent = await ctx.delivery.sendCard(buildStockDataCard(result.title, result.text, quickAddStocks))
+    const quickActionStocks = ctx.stocks.selectQuickActionStocks(
+      result.stocks,
+      ctx.requesterOpenId,
+      ctx.botOwnerOpenId,
+      ctx.scheduled,
+    );
+    if (quickAddStocks.length || quickActionStocks.length) {
+      const sent = await ctx.delivery.sendCard(buildStockDataCard(result.title, result.text, quickAddStocks, quickActionStocks))
         .then(() => true)
         .catch(() => false);
       if (sent) return { status: 'success' };

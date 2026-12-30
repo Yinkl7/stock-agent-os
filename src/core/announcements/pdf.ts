@@ -9,20 +9,114 @@ const parserPath = pdfRequire.resolve('pdf-parse');
 const cMapUrl = join(dirname(pdfRequire.resolve('pdfjs-dist/package.json')), 'cmaps') + sep;
 
 // Keep CPU-heavy parsing outside the bot's event loop so cancellation can terminate it.
-// The small CommonJS worker runs unchanged under tsx and compiled Node.js.
+// The small CommonJS worker loads pdf-parse once and handles sequential jobs.
 const workerSource = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { PDFParse } = require(workerData.parserPath);
-(async () => {
-  const parser = new PDFParse({ data: workerData.bytes, cMapUrl: workerData.cMapUrl, cMapPacked: true });
+parentPort.on('message', async job => {
+  const { id, bytes } = job;
+  let response;
+  let parser;
   try {
+    parser = new PDFParse({ data: bytes, cMapUrl: workerData.cMapUrl, cMapPacked: true });
     const result = await parser.getText();
-    parentPort.postMessage(result.text.trim());
+    response = { id, ok: true, text: result.text.trim() };
+  } catch {
+    response = { id, ok: false };
   } finally {
-    await parser.destroy();
+    if (parser) {
+      try { await parser.destroy(); } catch {}
+    }
   }
-})().catch(() => process.exitCode = 1);
+  parentPort.postMessage(response);
+});
 `;
+
+const MAX_IDLE_WORKERS = 3;
+const IDLE_TTL_MS = 60_000;
+const MAX_JOBS_PER_WORKER = 50;
+
+interface PooledPdfWorker {
+  worker: Worker;
+  alive: boolean;
+  generation: number;
+  jobsHandled: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+const idlePdfWorkers: PooledPdfWorker[] = [];
+let nextPdfJobId = 1;
+let poolGeneration = 0;
+
+function removeIdleWorker(entry: PooledPdfWorker): void {
+  const idx = idlePdfWorkers.indexOf(entry);
+  if (idx >= 0) idlePdfWorkers.splice(idx, 1);
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+}
+
+async function discardPdfWorker(entry: PooledPdfWorker): Promise<void> {
+  removeIdleWorker(entry);
+  if (!entry.alive) return;
+  entry.alive = false;
+  await entry.worker.terminate().catch(() => {});
+}
+
+function releasePdfWorker(entry: PooledPdfWorker): void {
+  if (
+    !entry.alive
+    || entry.generation !== poolGeneration
+    || entry.jobsHandled >= MAX_JOBS_PER_WORKER
+    || idlePdfWorkers.length >= MAX_IDLE_WORKERS
+  ) {
+    void discardPdfWorker(entry);
+    return;
+  }
+  entry.worker.unref();
+  entry.idleTimer = setTimeout(() => {
+    void discardPdfWorker(entry);
+  }, IDLE_TTL_MS);
+  entry.idleTimer.unref();
+  idlePdfWorkers.push(entry);
+}
+
+function acquirePdfWorker(): PooledPdfWorker {
+  while (idlePdfWorkers.length > 0) {
+    const candidate = idlePdfWorkers.pop()!;
+    if (candidate.idleTimer) {
+      clearTimeout(candidate.idleTimer);
+      candidate.idleTimer = undefined;
+    }
+    if (candidate.alive && candidate.generation === poolGeneration && candidate.jobsHandled < MAX_JOBS_PER_WORKER) {
+      candidate.worker.ref();
+      return candidate;
+    }
+    void discardPdfWorker(candidate);
+  }
+  const worker = new Worker(workerSource, {
+    eval: true,
+    execArgv: [],
+    workerData: { parserPath, cMapUrl },
+  });
+  const entry: PooledPdfWorker = { worker, alive: true, generation: poolGeneration, jobsHandled: 0 };
+  worker.on('error', () => {
+    entry.alive = false;
+    removeIdleWorker(entry);
+  });
+  worker.once('exit', () => {
+    entry.alive = false;
+    removeIdleWorker(entry);
+  });
+  return entry;
+}
+
+export async function closePdfWorkerPool(): Promise<void> {
+  poolGeneration++;
+  const snapshot = idlePdfWorkers.splice(0, idlePdfWorkers.length);
+  await Promise.allSettled(snapshot.map(entry => discardPdfWorker(entry)));
+}
 
 function matchHeading(lead: string, expected: string, issuer: string, approval?: string) {
   if (approval) return { heading: approval, identifiesNotice: true };
@@ -80,26 +174,51 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal): Promise<string>
   }
   const deadline = AbortSignal.timeout(15_000);
   const cancellation = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const worker = new Worker(workerSource, {
-    eval: true, execArgv: [], workerData: { bytes, parserPath, cMapUrl },
-  });
+  const entry = acquirePdfWorker();
+  const { worker } = entry;
+  const jobId = nextPdfJobId++;
+  let healthy = false;
   let onAbort!: () => void;
+  let onMessage!: (msg: unknown) => void;
+  let onError!: () => void;
+  let onExit!: () => void;
   try {
     return await new Promise<string>((resolve, reject) => {
       onAbort = () => reject(signal?.aborted ? signal.reason : new AnnouncementReadError('body_unavailable'));
-      cancellation.addEventListener('abort', onAbort, { once: true });
-      worker.once('message', (body: unknown) => {
+      onMessage = (msg: unknown) => {
+        if (typeof msg !== 'object' || msg === null || !('id' in msg) || msg.id !== jobId) return;
+        healthy = true;
         if (cancellation.aborted) { onAbort(); return; }
-        if (typeof body !== 'string') reject(new AnnouncementReadError('body_unavailable'));
-        else resolve(body);
-      });
-      worker.once('error', () => reject(new AnnouncementReadError('body_unavailable')));
-      worker.once('exit', () => reject(new AnnouncementReadError('body_unavailable')));
-      if (cancellation.aborted) onAbort();
+        if (!('ok' in msg) || msg.ok !== true || !('text' in msg) || typeof msg.text !== 'string') {
+          reject(new AnnouncementReadError('body_unavailable'));
+          return;
+        }
+        resolve(msg.text);
+      };
+      onError = () => reject(new AnnouncementReadError('body_unavailable'));
+      onExit = () => reject(new AnnouncementReadError('body_unavailable'));
+
+      cancellation.addEventListener('abort', onAbort, { once: true });
+      worker.on('message', onMessage);
+      worker.once('error', onError);
+      worker.once('exit', onExit);
+      if (cancellation.aborted) {
+        onAbort();
+        return;
+      }
+      worker.postMessage({ id: jobId, bytes });
+      entry.jobsHandled++;
     });
   } finally {
     cancellation.removeEventListener('abort', onAbort);
-    await worker.terminate();
+    worker.off('message', onMessage);
+    worker.off('error', onError);
+    worker.off('exit', onExit);
+    if (healthy && !cancellation.aborted && entry.alive) {
+      releasePdfWorker(entry);
+    } else {
+      await discardPdfWorker(entry);
+    }
   }
 }
 

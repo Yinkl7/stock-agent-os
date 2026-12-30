@@ -1,5 +1,5 @@
 import type { BotConfig } from '../../app/config.js';
-import type { AkResult, DailyStockFlow, StockDataClient } from '../market/types.js';
+import type { AkResult, DailyStockFlow, Stock, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
 import type { StockListStore } from '../stocks/store.js';
 import { formatShanghaiDate } from '../utils/date.js';
@@ -116,6 +116,7 @@ export async function runWatchlistReview(params: {
   answer: string;
   dataText?: string;
   commentaryText?: string;
+  candidates?: Stock[];
   emptyWatchlist?: boolean;
 }> {
   const { bot, goal, now, stockStore, stockData, runAi, signal, onProgress } = params;
@@ -180,6 +181,14 @@ export async function runWatchlistReview(params: {
   }
 
   const dataSection = renderWatchlistReviewData(summary);
+  const sortedCandidates = summary.items
+    .filter(item => item.source !== 'unavailable' && !item.stale)
+    .sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0))
+    .slice(0, 3)
+    .map(item => ({ code: item.code, name: item.name }));
+  const candidates = sortedCandidates.length
+    ? sortedCandidates
+    : stocks.slice(0, 3).map(stock => ({ code: stock.code, name: stock.name }));
   onProgress?.('正在生成股票助手复盘点评…');
   try {
     const aiResult = await runAi(bot, buildReviewPrompt(bot, summary, now), signal, now, goal);
@@ -191,6 +200,7 @@ export async function runWatchlistReview(params: {
         answer: `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${commentary}`,
         dataText: dataSection,
         commentaryText: commentary,
+        candidates,
       };
     }
   } catch (error) {
@@ -202,5 +212,6 @@ export async function runWatchlistReview(params: {
     status: 'success',
     answer: `${dataSection}\n\n> 注：AI 复盘点评暂未生成，以上盘后数据已完整核对。`,
     dataText: dataSection,
+    candidates,
   };
 }

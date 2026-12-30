@@ -2,17 +2,19 @@ import type { BotConfig } from '../../app/config.js';
 import { buildScheduleListCard, type CardJson, type ScheduleCardEntry } from '../../im/card.js';
 import type { CardAction, CardActionResponse } from '../../im/feishu.js';
 import type { IncomingMessage } from '../../im/messages.js';
-import { formatScheduleTaskDescription, formatScheduleTextList, parseScheduleAddCommand, SCHEDULE_HELP, type ScheduleListEntry } from './commands.js';
+import {
+  formatScheduleHistoryText,
+  formatScheduleTaskDescription,
+  formatScheduleTextList,
+  parseScheduleAddCommand,
+  parseScheduleEditCommand,
+  SCHEDULE_HELP,
+  SCHEDULE_RUN_STATUS_TEXT,
+  type ScheduleListEntry,
+} from './commands.js';
 import type { ScheduleRunner } from './runner.js';
 import type { ScheduleItem, ScheduleStore } from './store.js';
 import { formatDateTimeInZone, formatNextRunDisplay, nextRunAt, timezoneLabel } from './time.js';
-
-const runStatusText: Record<NonNullable<ScheduleItem['lastStatus']>, string> = {
-  success: '成功',
-  failed: '失败',
-  cancelled: '已取消',
-  skipped: '已跳过',
-};
 
 function toScheduleCardEntry(entry: ScheduleListEntry): ScheduleCardEntry {
   const { item, running, nextRunText } = entry;
@@ -20,8 +22,13 @@ function toScheduleCardEntry(entry: ScheduleListEntry): ScheduleCardEntry {
   if (item.lastRunAt && item.lastStatus) {
     const lastAt = formatDateTimeInZone(new Date(item.lastRunAt), item.timezone);
     const summary = item.lastSummary ? `（${item.lastSummary}）` : '';
-    lastRunText = `${lastAt} · ${runStatusText[item.lastStatus]}${summary}`;
+    lastRunText = `${lastAt} · ${SCHEDULE_RUN_STATUS_TEXT[item.lastStatus]}${summary}`;
   }
+  const recentRunsText = item.recentRuns && item.recentRuns.length > 1
+    ? item.recentRuns.slice(0, 5).map(rec =>
+      `${formatDateTimeInZone(new Date(rec.ranAt), item.timezone).slice(5)} ${SCHEDULE_RUN_STATUS_TEXT[rec.status]}`,
+    ).join(' ｜ ')
+    : undefined;
   return {
     id: item.id,
     name: item.name,
@@ -35,6 +42,7 @@ function toScheduleCardEntry(entry: ScheduleListEntry): ScheduleCardEntry {
     scheduleRule: `${timezoneLabel(item.timezone)} · ${item.expression}`,
     nextRunText,
     ...(lastRunText ? { lastRunText } : {}),
+    ...(recentRunsText ? { recentRunsText } : {}),
   };
 }
 
@@ -117,6 +125,56 @@ export async function handleScheduleCommand(params: {
         `下次触发：${nextText}`,
         `推送目标：${targetText}`,
       ].join('\n'));
+      return;
+    }
+    const editMatch = /^\/定时修改(?:\s+([\s\S]*))?$/.exec(command);
+    if (editMatch) {
+      const args = (editMatch[1] ?? '').trim();
+      const idToken = /^(\S+)/.exec(args)?.[1];
+      if (!idToken) {
+        await respond('用法：`/定时修改 <id> [时区] [周期] [私聊|--dm|群聊|--group] [--bot <机器人>] [--name <名称>] [公告|复盘|美股日报|指令]`');
+        return;
+      }
+      const existing = await store.get(idToken);
+      if (!existing) {
+        await respond(`未找到定时任务 ${idToken}。`);
+        return;
+      }
+      const parsed = parseScheduleEditCommand(args, existing, botId, message, ownerOpenId, bots);
+      if (!parsed.ok) {
+        await respond(parsed.error);
+        return;
+      }
+      const updated = await store.update(existing.id, parsed.patch);
+      if (!updated) {
+        await respond(`未找到定时任务 ${existing.id}。`);
+        return;
+      }
+      await runner.reload();
+      const nextText = updated.enabled
+        ? formatNextRunDisplay(nextRunAt(updated.crons, updated.timezone, new Date()), updated.timezone)
+        : '已暂停';
+      const targetText = updated.target.type === 'open_id' ? '私聊负责人' : `群聊 (${updated.target.id})`;
+      const typeText = formatScheduleTaskDescription(updated, 'full');
+      await respond([
+        `已更新定时任务 ${updated.id}：${updated.name}`,
+        `类型：${typeText}`,
+        `执行机器人：${updated.botId}`,
+        `规则：${timezoneLabel(updated.timezone)} · ${updated.expression}`,
+        `下次触发：${nextText}`,
+        `推送目标：${targetText}`,
+      ].join('\n'));
+      return;
+    }
+    const historyMatch = /^\/定时历史\s+(\S+)$/.exec(command);
+    if (historyMatch) {
+      const id = historyMatch[1]!.trim();
+      const item = await store.get(id);
+      if (!item) {
+        await respond(`未找到定时任务 ${id}。`);
+        return;
+      }
+      await respond(formatScheduleHistoryText(item));
       return;
     }
     const toggleMatch = /^\/定时(开启|启用|关闭|暂停)\s+(\S+)$/.exec(command);

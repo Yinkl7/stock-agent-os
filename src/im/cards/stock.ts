@@ -28,13 +28,17 @@ export interface StockImportPreviewCardInput {
 }
 
 const PREVIEW_DISPLAY_LIMIT = 40;
+const STOCK_LIST_PAGE_SIZE = 30;
 
-export function buildStockListCard(stocks: StockCardEntry[], notice?: string): CardJson {
+export function buildStockListCard(stocks: StockCardEntry[], notice?: string, page = 1): CardJson {
   const elements: Record<string, unknown>[] = [];
   if (notice) {
     elements.push({ tag: 'markdown', content: `> ${escapeFeishuMarkdown(notice)}` });
     if (stocks.length) elements.push({ tag: 'hr' });
   }
+  const totalPages = Math.max(1, Math.ceil(stocks.length / STOCK_LIST_PAGE_SIZE));
+  const safePage = Math.min(totalPages, Math.max(1, Math.trunc(Number.isFinite(page) ? page : 1)));
+
   if (!stocks.length) {
     elements.push({
       tag: 'markdown',
@@ -47,10 +51,9 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string): C
       ].join('\n'),
     });
   } else {
-    const interactiveLimit = 30;
-    const interactive = stocks.slice(0, interactiveLimit);
-    const overflow = stocks.slice(interactiveLimit);
-    for (const stock of interactive) {
+    const start = (safePage - 1) * STOCK_LIST_PAGE_SIZE;
+    const pageStocks = stocks.slice(start, start + STOCK_LIST_PAGE_SIZE);
+    for (const stock of pageStocks) {
       elements.push({
         tag: 'column_set',
         flex_mode: 'stretch',
@@ -72,18 +75,53 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string): C
               tag: 'button',
               text: { tag: 'plain_text', content: '删除' },
               type: 'danger',
-              behaviors: [{ type: 'callback', value: { action: 'stock_remove', code: stock.code } }],
+              behaviors: [{ type: 'callback', value: { action: 'stock_remove', code: stock.code, page: safePage } }],
             }],
           },
         ],
       });
     }
-    if (overflow.length) {
+    if (totalPages > 1) {
       elements.push({ tag: 'hr' });
+      const navColumns: Record<string, unknown>[] = [];
+      if (safePage > 1) {
+        navColumns.push({
+          tag: 'column',
+          width: 'auto',
+          elements: [{
+            tag: 'button',
+            text: { tag: 'plain_text', content: '上一页' },
+            type: 'default',
+            behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: safePage - 1 } }],
+          }],
+        });
+      }
+      navColumns.push({
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: `第 ${safePage} / ${totalPages} 页（当前展示 ${start + 1}–${start + pageStocks.length} / 共 ${stocks.length} 只）`,
+        }],
+      });
+      if (safePage < totalPages) {
+        navColumns.push({
+          tag: 'column',
+          width: 'auto',
+          elements: [{
+            tag: 'button',
+            text: { tag: 'plain_text', content: '下一页' },
+            type: 'default',
+            behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: safePage + 1 } }],
+          }],
+        });
+      }
       elements.push({
-        tag: 'markdown',
-        content: `其余 ${overflow.length} 只（可使用 \`/股票删除 代码\` 删除）：\n`
-          + overflow.map(stock => `- \`${stock.code}\` ${escapeFeishuMarkdown(stock.name)}`).join('\n'),
+        tag: 'column_set',
+        flex_mode: 'stretch',
+        horizontal_spacing: '8px',
+        columns: navColumns,
       });
     }
     elements.push({ tag: 'hr' });
@@ -93,10 +131,11 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string): C
     });
   }
 
+  const titleSuffix = totalPages > 1 ? `（第 ${safePage}/${totalPages} 页）` : '';
   return {
     schema: '2.0',
     config: { update_multi: true, summary: { content: `个人股票清单：共 ${stocks.length} 只` } },
-    header: { template: 'blue', title: { tag: 'plain_text', content: `个人股票清单 · 共 ${stocks.length} 只` } },
+    header: { template: 'blue', title: { tag: 'plain_text', content: `个人股票清单 · 共 ${stocks.length} 只${titleSuffix}` } },
     body: { direction: 'vertical', vertical_spacing: '12px', elements },
   };
 }

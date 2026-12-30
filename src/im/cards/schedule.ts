@@ -11,6 +11,7 @@ export interface ScheduleCardEntry {
   scheduleRule: string;
   nextRunText: string;
   lastRunText?: string;
+  recentRunsText?: string;
 }
 
 export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: string): CardJson {
@@ -43,6 +44,9 @@ export function buildScheduleListCard(entries: ScheduleCardEntry[], notice?: str
       ];
       if (entry.lastRunText) {
         lines.push(`上次执行：${escapeFeishuMarkdown(entry.lastRunText)}`);
+      }
+      if (entry.recentRunsText) {
+        lines.push(`最近记录：${escapeFeishuMarkdown(entry.recentRunsText)}`);
       }
       elements.push({ tag: 'markdown', content: lines.join('\n') });
       elements.push({

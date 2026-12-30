@@ -25,6 +25,7 @@ async function enqueueCardUpdate(
   detail: string,
   answer?: string,
   quickAddStocks?: StockCardEntry[],
+  quickActionStocks?: StockCardEntry[],
 ): Promise<void> {
   if (!state.cardMessageId || !state.delivery.updateCard) return;
   if (status === 'running' && (state.terminal || state.controller.signal.aborted)) return;
@@ -37,6 +38,7 @@ async function enqueueCardUpdate(
     taskId: state.taskId,
     durationMs: Date.now() - state.startedAt,
     quickAddStocks,
+    quickActionStocks,
   });
   const update = state.cardUpdateQueue.then(() => state.delivery.updateCard!(state.cardMessageId!, card));
   state.cardUpdateQueue = update.catch(() => {});
@@ -165,10 +167,14 @@ export class TaskSession {
     }
   }
 
-  async finishInPlace(fullMarkdown: string, quickAddStocks?: StockCardEntry[]): Promise<void> {
+  async finishInPlace(
+    fullMarkdown: string,
+    quickAddStocks?: StockCardEntry[],
+    quickActionStocks?: StockCardEntry[],
+  ): Promise<void> {
     this.state.controller.signal.throwIfAborted();
     if (!this.state.cardMessageId || !this.state.delivery.updateCard) {
-      return this.finish(fullMarkdown, quickAddStocks);
+      return this.finish(fullMarkdown, quickAddStocks, quickActionStocks);
     }
 
     const candidateCard = buildTaskCard({
@@ -179,22 +185,23 @@ export class TaskSession {
       taskId: this.state.taskId,
       durationMs: Date.now() - this.state.startedAt,
       quickAddStocks,
+      quickActionStocks,
     });
 
     if (estimateCardBytes(candidateCard) <= SAFE_SINGLE_CARD_BYTES) {
       this.state.terminal = true;
       this.clearProgressTimer();
       try {
-        await this.updateCard('success', '执行完成', fullMarkdown, quickAddStocks);
+        await this.updateCard('success', '执行完成', fullMarkdown, quickAddStocks, quickActionStocks);
         return;
       } catch (error) {
         if (!this.state.fallbackOnCardError) throw error;
         console.warn('[飞书] 单卡完整更新失败，降级为分页卡片或文字回复');
-        return this.finish(fullMarkdown, quickAddStocks);
+        return this.finish(fullMarkdown, quickAddStocks, quickActionStocks);
       }
     }
 
-    await this.deliverCardParts(splitMarkdownAnswer(fullMarkdown, 3_500), quickAddStocks, 250);
+    await this.deliverCardParts(splitMarkdownAnswer(fullMarkdown, 3_500), quickAddStocks, 250, quickActionStocks);
   }
 
   private fitWithinCardBytes(markdown: string): string {
@@ -221,18 +228,24 @@ export class TaskSession {
     }
   }
 
-  private async deliverCardParts(parts: string[], quickAddStocks?: StockCardEntry[], paceMs = 0): Promise<void> {
+  private async deliverCardParts(
+    parts: string[],
+    quickAddStocks?: StockCardEntry[],
+    paceMs = 0,
+    quickActionStocks?: StockCardEntry[],
+  ): Promise<void> {
     this.state.terminal = true;
     this.clearProgressTimer();
     for (const [index, part] of parts.entries()) {
       this.state.controller.signal.throwIfAborted();
-      const footerStocks = index === parts.length - 1 ? quickAddStocks : undefined;
+      const footerAddStocks = index === parts.length - 1 ? quickAddStocks : undefined;
+      const footerActionStocks = index === parts.length - 1 ? quickActionStocks : undefined;
       try {
         if (index === 0) {
-          await this.updateCard('success', '执行完成', part, footerStocks);
+          await this.updateCard('success', '执行完成', part, footerAddStocks, footerActionStocks);
         } else if (this.state.delivery.sendContinuationCard) {
           await this.state.delivery.sendContinuationCard(
-            buildAnswerContinuationCard(this.state.cardTitle, index + 1, parts.length, part, footerStocks),
+            buildAnswerContinuationCard(this.state.cardTitle, index + 1, parts.length, part, footerAddStocks, footerActionStocks),
           );
           if (paceMs > 0 && index + 1 < parts.length) {
             await delayAbortable(paceMs, this.state.controller.signal);
@@ -252,13 +265,17 @@ export class TaskSession {
     }
   }
 
-  async finish(answer: string, quickAddStocks?: StockCardEntry[]): Promise<void> {
+  async finish(
+    answer: string,
+    quickAddStocks?: StockCardEntry[],
+    quickActionStocks?: StockCardEntry[],
+  ): Promise<void> {
     this.state.controller.signal.throwIfAborted();
     if (!this.state.cardMessageId) {
       this.state.terminal = true;
       this.clearProgressTimer();
-      if (quickAddStocks?.length && this.state.delivery.sendCard) {
-        const sent = await this.state.delivery.sendCard(buildStockDataCard(this.state.cardTitle, answer, quickAddStocks))
+      if ((quickAddStocks?.length || quickActionStocks?.length) && this.state.delivery.sendCard) {
+        const sent = await this.state.delivery.sendCard(buildStockDataCard(this.state.cardTitle, answer, quickAddStocks, quickActionStocks))
           .then(() => true)
           .catch(err => {
             logDeliveryFailure('stock_data_card', err);
@@ -269,7 +286,39 @@ export class TaskSession {
       return this.state.delivery.sendText(answer);
     }
 
-    await this.deliverCardParts(splitMarkdownAnswer(answer), quickAddStocks, 0);
+    await this.deliverCardParts(splitMarkdownAnswer(answer), quickAddStocks, 0, quickActionStocks);
+  }
+
+  async finishWithCard(card: CardJson, fallbackText: string): Promise<void> {
+    this.state.controller.signal.throwIfAborted();
+    this.state.terminal = true;
+    this.clearProgressTimer();
+    let inPlaceFailed = false;
+    if (this.state.cardMessageId && this.state.delivery.updateCard) {
+      try {
+        const update = this.state.cardUpdateQueue.then(() => this.state.delivery.updateCard!(this.state.cardMessageId!, card));
+        this.state.cardUpdateQueue = update.catch(() => {});
+        await update;
+        return;
+      } catch (err) {
+        inPlaceFailed = true;
+        logDeliveryFailure('finish_with_card_update', err);
+      }
+    }
+    if (inPlaceFailed) {
+      await this.updateCard('success', '执行完成，已通过新消息发送结果。')
+        .catch(err => logDeliveryFailure('finish_with_card_fallback_status', err));
+    }
+    if (this.state.delivery.sendCard) {
+      const sent = await this.state.delivery.sendCard(card)
+        .then(() => true)
+        .catch(err => {
+          logDeliveryFailure('finish_with_card', err);
+          return false;
+        });
+      if (sent) return;
+    }
+    await this.state.delivery.sendText(fallbackText);
   }
 
   async markCancelled(): Promise<void> {
@@ -309,8 +358,9 @@ export class TaskSession {
     detail: string,
     answer?: string,
     quickAddStocks?: StockCardEntry[],
+    quickActionStocks?: StockCardEntry[],
   ): Promise<void> {
-    await enqueueCardUpdate(this.state, status, detail, answer, quickAddStocks);
+    await enqueueCardUpdate(this.state, status, detail, answer, quickAddStocks, quickActionStocks);
   }
 
   private scheduleProgressUpdate(): void {

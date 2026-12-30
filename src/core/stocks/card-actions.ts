@@ -43,6 +43,12 @@ function sanitizeFallbackName(raw: unknown): string {
   return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32);
 }
 
+function parsePageNumber(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(1, Math.trunc(raw));
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Math.max(1, Number.parseInt(raw.trim(), 10));
+  return 1;
+}
+
 export async function handleStockCardAction(
   action: CardAction,
   ownerOpenId: string | undefined,
@@ -53,6 +59,7 @@ export async function handleStockCardAction(
   const cardAction = action.value.action;
   if (
     cardAction !== 'stock_remove'
+    && cardAction !== 'stock_list_page'
     && cardAction !== 'stock_quick_add'
     && cardAction !== 'stock_disambiguate_pick'
     && cardAction !== 'stock_import_pick'
@@ -67,16 +74,23 @@ export async function handleStockCardAction(
     return { toast: { type: 'error', content: '只有股票负责人可以操作个人清单。' } };
   }
 
+  if (cardAction === 'stock_list_page') {
+    const page = parsePageNumber(action.value.page);
+    const current = await stocks.list();
+    return { card: { type: 'raw', data: buildStockListCard(current, undefined, page) } };
+  }
+
   if (cardAction === 'stock_remove') {
     const code = typeof action.value.code === 'string' ? action.value.code.trim() : '';
     if (!code) return { toast: { type: 'error', content: '无效的股票代码。' } };
+    const page = parsePageNumber(action.value.page);
     const status = await stocks.remove(code);
     const updated = await stocks.list();
     const toast = status === 'removed'
       ? { type: 'success' as const, content: `已删除 ${code}` }
       : { type: 'warning' as const, content: `清单中已无 ${code}` };
     const notice = status === 'removed' ? `已从清单中删除 \`${code}\`` : `清单中已不包含 \`${code}\``;
-    return { toast, card: { type: 'raw', data: buildStockListCard(updated, notice) } };
+    return { toast, card: { type: 'raw', data: buildStockListCard(updated, notice, page) } };
   }
 
   if (cardAction === 'stock_quick_add') {

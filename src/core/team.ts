@@ -4,7 +4,7 @@ import type { BotConfig, Config } from '../app/config.js';
 import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
 import type { IncomingMessage } from '../im/messages.js';
-import { AnnouncementReader, type AnnouncementReaderPort } from './announcements/index.js';
+import { AnnouncementReader, closePdfWorkerPool, type AnnouncementReaderPort } from './announcements/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { AkTools } from './market/aktools.js';
 import type { Stock, StockDataClient } from './market/types.js';
@@ -47,6 +47,7 @@ export type TaskCardPorts = CardPorts & ProactiveMessagePorts & MediaResourcePor
 
 export class Team {
   private readonly seen = new Map<string, number>();
+  private readonly pendingQuickActions = new Set<string>();
   private active = 0;
   private readonly sessions = new TaskSessionManager();
   private readonly bots: Map<string, BotConfig>;
@@ -83,6 +84,7 @@ export class Team {
   async shutdown(timeoutMs = 2_000): Promise<void> {
     this.stopScheduler();
     await this.sessions.abortAllForShutdown(timeoutMs);
+    await closePdfWorkerPool();
   }
 
   async handle(botId: string, message: IncomingMessage): Promise<void> {
@@ -119,6 +121,9 @@ export class Team {
         runAi: this.runAi,
         respond: text => this.reply(botId, message.messageId, text),
         replyCard,
+        updateCard: this.cards ? (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card) : undefined,
+        sessions: this.sessions,
+        progressIntervalMs: this.config.progressIntervalMs ?? 3_000,
         getMessage: this.cards?.getMessage ? messageId => this.cards!.getMessage!(botId, messageId) : undefined,
         downloadResource: this.cards?.downloadResource
           ? (messageId, fileKey, type, maxBytes, signal) => this.cards!.downloadResource!(botId, messageId, fileKey, type, maxBytes, signal)
@@ -261,6 +266,8 @@ export class Team {
     enforceOwnerForListNotice: boolean;
     forceKind?: ForcedTaskKind;
     scheduleName?: string;
+    cardBotId?: string;
+    preAcquiredReleaseSlot?: () => void;
   }): Promise<TaskExecutionResult> {
     const {
       bot,
@@ -273,25 +280,35 @@ export class Team {
       enforceOwnerForListNotice,
       forceKind,
       scheduleName,
+      cardBotId,
+      preAcquiredReleaseSlot,
     } = params;
     const botId = bot.id;
-    const botOwnerOpenId = this.ownerOpenIdFor(botId);
+    const sessionBotId = cardBotId ?? botId;
+    const botOwnerOpenId = this.ownerOpenIdFor(sessionBotId) ?? this.ownerOpenIdFor(botId);
 
-    const route = await resolveTaskRoute({
-      botId,
-      goal,
-      requesterOpenId,
-      botOwnerOpenId,
-      enforceOwner: enforceOwnerForListNotice,
-      forceKind,
-      stockData: this.stockData,
-    });
+    let route: Awaited<ReturnType<typeof resolveTaskRoute>>;
+    try {
+      route = await resolveTaskRoute({
+        botId,
+        goal,
+        requesterOpenId,
+        botOwnerOpenId,
+        enforceOwner: enforceOwnerForListNotice,
+        forceKind,
+        stockData: this.stockData,
+      });
+    } catch (error) {
+      preAcquiredReleaseSlot?.();
+      throw error;
+    }
     if (route.kind === 'rejected') {
+      preAcquiredReleaseSlot?.();
       await delivery.sendText(route.message).catch(err => this.logReplyFailure(`bot=${botId}`, 'rejected', err));
       return { status: 'failed', summary: route.summary };
     }
 
-    const releaseSlot = this.acquireSlot();
+    const releaseSlot = preAcquiredReleaseSlot ?? this.acquireSlot();
     if (!releaseSlot) {
       const limit = this.maxConcurrentTasks;
       const busyText = scheduled
@@ -309,7 +326,7 @@ export class Team {
       && (scheduled || bot.defaultCli === 'claude');
     const session = this.sessions.create({
       taskId,
-      botId,
+      botId: sessionBotId,
       cardTitle,
       requesterOpenId,
       initialDetail: presentation.initialDetail,
@@ -327,7 +344,10 @@ export class Team {
       const quickAddStocks = candidates
         ? await this.stocks.filterQuickAddStocks(candidates, requesterOpenId, botOwnerOpenId, scheduled, session.signal)
         : undefined;
-      return session.finish(answer, quickAddStocks);
+      const quickActionStocks = candidates
+        ? this.stocks.selectQuickActionStocks(candidates, requesterOpenId, botOwnerOpenId, scheduled)
+        : undefined;
+      return session.finish(answer, quickAddStocks, quickActionStocks);
     };
     const incomplete = (reason: string) => finish(search ? renderNews(search) + '\n\n' + reason : reason);
 
@@ -404,6 +424,64 @@ export class Team {
 
     const stockResponse = await this.stocks.handleCardAction(action, ownerOpenId);
     if (stockResponse) return stockResponse;
+
+    const quickAction = action.value.action;
+    if (quickAction === 'stock_quick_analyze' || quickAction === 'stock_quick_notices') {
+      if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
+        return { toast: { type: 'error', content: '只有股票负责人可以使用快捷分析或公告查询。' } };
+      }
+      const code = typeof action.value.code === 'string' ? action.value.code.trim() : '';
+      if (!/^\d{6}$/.test(code)) {
+        return { toast: { type: 'error', content: '无效的 A 股股票代码。' } };
+      }
+      const isAnalyze = quickAction === 'stock_quick_analyze';
+      const requiredBotId = isAnalyze ? 'stock-assistant' : 'news-assistant';
+      const targetBot = this.bots.get(requiredBotId);
+      if (!targetBot) {
+        return { toast: { type: 'warning', content: `${requiredBotId} 机器人未启用，无法发起${isAnalyze ? '深度分析' : '公告查询'}。` } };
+      }
+      const dedupeKey = `${botId}:${action.messageId}:${quickAction}:${code}`;
+      if (this.pendingQuickActions.has(dedupeKey)) {
+        return { toast: { type: 'warning', content: `${code} 正在处理中，请勿重复点击。` } };
+      }
+      const releaseSlot = this.acquireSlot();
+      if (!releaseSlot) {
+        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
+      }
+      this.pendingQuickActions.add(dedupeKey);
+      const delivery: DeliveryChannel = {
+        sendText: text => this.reply(botId, action.messageId, text),
+        ...(this.cards ? {
+          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
+        } : {}),
+      };
+      void this.runTask({
+        bot: targetBot,
+        cardBotId: botId,
+        goal: isAnalyze ? `/分析 ${code}` : `查 ${code} 最近公告`,
+        requesterOpenId: action.operatorOpenId,
+        cardTitle: targetBot.id,
+        scheduled: false,
+        now: Date.now(),
+        delivery,
+        enforceOwnerForListNotice: true,
+        forceKind: isAnalyze ? 'stock_analysis' : 'direct_notice',
+        preAcquiredReleaseSlot: releaseSlot,
+      })
+        .catch(err => this.logReplyFailure(`bot=${botId}`, 'quick_action_task', err))
+        .finally(() => {
+          releaseSlot();
+          this.pendingQuickActions.delete(dedupeKey);
+        });
+      return {
+        toast: {
+          type: 'success',
+          content: isAnalyze ? `已发起 ${code} 深度分析` : `已发起 ${code} 近期公告查询`,
+        },
+      };
+    }
 
     return this.sessions.handleCancelAction(botId, action);
   }

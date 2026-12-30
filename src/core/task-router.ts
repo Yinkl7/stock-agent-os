@@ -13,7 +13,7 @@ import { isWatchlistReviewCommand, isWatchlistReviewRequest } from './review/ind
 import type { ScheduleItem } from './schedule/store.js';
 import { isUsDailyReportCommand, isUsDailyReportRequest } from './us-report/index.js';
 
-export type ForcedTaskKind = 'list_announcements' | 'watchlist_review' | 'us_daily_report';
+export type ForcedTaskKind = 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'stock_analysis' | 'direct_notice';
 
 export type ResolvedTask =
   | { kind: 'rejected'; message: string; summary: string }
@@ -134,6 +134,13 @@ export async function resolveTaskRoute(params: {
 }): Promise<ResolvedTask> {
   const { botId, goal, requesterOpenId, botOwnerOpenId, enforceOwner, forceKind, stockData } = params;
   const news = botId === 'news-assistant';
+  if (forceKind === 'stock_analysis') return { kind: 'stock_analysis' };
+  if (forceKind === 'direct_notice') {
+    const directQuery = parseStockDataRequest(goal);
+    if (directQuery?.kind === 'notices' && directQuery.targets.length) {
+      return { kind: 'direct_notice', query: directQuery };
+    }
+  }
   const forceListNotice = forceKind === 'list_announcements';
   const forceWatchlistReview = forceKind === 'watchlist_review';
   const forceUsDailyReport = forceKind === 'us_daily_report';
