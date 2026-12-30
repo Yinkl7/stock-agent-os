@@ -121,15 +121,18 @@ interface InFlightEntry {
   settled: boolean;
 }
 
+function hasAnyUsQuote(snapshot: UsMarketSnapshot): boolean {
+  return Object.values(snapshot.indices).some(q => q !== undefined)
+    || snapshot.sox !== undefined
+    || Object.values(snapshot.quotes).some(q => q !== undefined);
+}
+
 export class AkUsMarketCache {
   private static readonly CACHE_TTL_MS = 60_000;
   private cache?: UsSnapshotCacheEntry;
   private inFlight?: InFlightEntry;
 
-  constructor(
-    private readonly readEndpoint: ReadUsEndpoint = (name, params, port, timeoutMs, cooldown, signal) =>
-      new AkHttp(port, Math.max(timeoutMs, 30_000), signal, cooldown).read(name, params),
-  ) {}
+  constructor(private readonly readEndpoint?: ReadUsEndpoint) {}
 
   async load(
     symbols: readonly string[],
@@ -156,6 +159,15 @@ export class AkUsMarketCache {
       };
 
       const fetchSnapshot = async (): Promise<UsMarketSnapshot> => {
+        let reader: ReadUsEndpoint;
+        if (this.readEndpoint) {
+          reader = this.readEndpoint;
+        } else {
+          const sharedHttp = new AkHttp(port, Math.max(timeoutMs, 30_000), controller.signal, cooldown);
+          await sharedHttp.probeInterface('index_us_daily_sina', 2_000);
+          reader = (name, params) => sharedHttp.read(name, params);
+        }
+
         const indices: Record<string, UsDailyQuote | undefined> = {};
         let sox: UsDailyQuote | undefined;
         const quotes: Record<string, UsDailyQuote | undefined> = {};
@@ -163,21 +175,21 @@ export class AkUsMarketCache {
         const tasks: Array<() => Promise<void>> = [
           ...US_INDEX_SYMBOLS.map(symbol => async () => {
             const rows = await readWithRetry(
-              () => this.readEndpoint('index_us_daily_sina', { symbol }, port, timeoutMs, cooldown, controller.signal),
+              () => reader('index_us_daily_sina', { symbol }, port, timeoutMs, cooldown, controller.signal),
               controller.signal,
             );
             indices[symbol] = rows ? parseSinaDailyQuote(symbol, rows) : undefined;
           }),
           async () => {
             const rows = await readWithRetry(
-              () => this.readEndpoint('index_us_sox_em', {}, port, timeoutMs, cooldown, controller.signal),
+              () => reader('index_us_sox_em', {}, port, timeoutMs, cooldown, controller.signal),
               controller.signal,
             );
             sox = rows ? parseSoxQuote(rows) : undefined;
           },
           ...normalizedSymbols.map(symbol => async () => {
             const rows = await readWithRetry(
-              () => this.readEndpoint('stock_us_hist_sina', { symbol, period: 'daily', adjust: '' }, port, timeoutMs, cooldown, controller.signal),
+              () => reader('stock_us_hist_sina', { symbol, period: 'daily', adjust: '' }, port, timeoutMs, cooldown, controller.signal),
               controller.signal,
             );
             quotes[symbol] = rows ? parseSinaDailyQuote(symbol, rows) : undefined;
@@ -192,7 +204,9 @@ export class AkUsMarketCache {
           ...(sox ? { sox } : {}),
           quotes,
         };
-        this.cache = { key, fetchedAtMs: now().getTime(), snapshot };
+        if (hasAnyUsQuote(snapshot)) {
+          this.cache = { key, fetchedAtMs: now().getTime(), snapshot };
+        }
         return snapshot;
       };
 

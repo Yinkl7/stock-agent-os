@@ -27,6 +27,7 @@ const detail = z.object({
 // 每个批次只复用接口定义，数据缓存由 AKTools 负责。
 export class AkHttp {
   private readonly catalog = new Map<Endpoint, z.infer<typeof detail>>();
+  private readonly catalogInFlight = new Map<Endpoint, Promise<z.infer<typeof detail>>>();
   private readonly base: string;
 
   constructor(port: number, private readonly timeoutMs: number, private readonly signal?: AbortSignal,
@@ -36,13 +37,13 @@ export class AkHttp {
     this.base = 'http://127.0.0.1:' + port + '/api/';
   }
 
-  private async get(path: string): Promise<unknown> {
-    const timeout = AbortSignal.timeout(this.timeoutMs);
+  private async get(path: string, timeoutMs = this.timeoutMs): Promise<unknown> {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
     try {
       const response = await fetch(this.base + path, { signal, redirect: 'manual' });
       if (!response.ok) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         throw new AkError('http', response.status);
       }
       return await response.json();
@@ -54,15 +55,35 @@ export class AkHttp {
     }
   }
 
+  private async loadInterface(name: Endpoint, timeoutMs = this.timeoutMs): Promise<z.infer<typeof detail>> {
+    const cached = this.catalog.get(name);
+    if (cached) return cached;
+    const existing = this.catalogInFlight.get(name);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      const parsed = detail.safeParse(await this.get('interfaces/' + name, timeoutMs));
+      if (!parsed.success || parsed.data.name !== name) throw new AkError('contract');
+      this.catalog.set(name, parsed.data);
+      return parsed.data;
+    })().finally(() => {
+      if (this.catalogInFlight.get(name) === promise) {
+        this.catalogInFlight.delete(name);
+      }
+    });
+    promise.catch(() => {});
+    this.catalogInFlight.set(name, promise);
+    return promise;
+  }
+
+  async probeInterface(name: Endpoint, probeTimeoutMs = 2_000): Promise<void> {
+    endpoints.parse(name);
+    await this.loadInterface(name, probeTimeoutMs);
+  }
+
   async read(name: Endpoint, params: Record<string, string> = {}, onRequest?: () => void): Promise<RawRow[]> {
     endpoints.parse(name);
-    let info = this.catalog.get(name);
-    if (!info) {
-      const parsed = detail.safeParse(await this.get('interfaces/' + name));
-      if (!parsed.success || parsed.data.name !== name) throw new AkError('contract');
-      info = parsed.data;
-      this.catalog.set(name, info);
-    }
+    const info = await this.loadInterface(name);
     const allowed = new Set(info.params.map(p => p.name));
     if (Object.keys(params).some(key => key.startsWith('_') || !allowed.has(key)) ||
         info.params.some(p => p.required && !Object.hasOwn(params, p.name))) throw new AkError('contract');
