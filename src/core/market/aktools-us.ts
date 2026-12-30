@@ -1,4 +1,5 @@
 import { raceWithAbort } from '../utils/abort.js';
+import { runWithConcurrency } from '../utils/concurrency.js';
 import { AkHttp } from './aktools-http.js';
 import { AkError, type RawRow, type UsDailyQuote, type UsMarketSnapshot } from './types.js';
 
@@ -79,30 +80,6 @@ export function parseSoxQuote(rows: RawRow[]): UsDailyQuote | undefined {
     ...(prevClose !== undefined ? { prevClose, change } : {}),
     ...(changePct !== undefined ? { changePct } : {}),
   };
-}
-
-async function runWithConcurrency<T>(
-  tasks: Array<() => Promise<T>>,
-  limit: number,
-  onDone: (completed: number, total: number) => void,
-  signal?: AbortSignal,
-): Promise<T[]> {
-  const results = new Array<T>(tasks.length);
-  let nextIndex = 0;
-  let completed = 0;
-  const total = tasks.length;
-  const workerCount = Math.min(limit, total);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (!signal?.aborted) {
-      const idx = nextIndex++;
-      if (idx >= total) return;
-      results[idx] = await tasks[idx]!();
-      if (signal?.aborted) return;
-      completed++;
-      onDone(completed, total);
-    }
-  }));
-  return results;
 }
 
 function isRetryableUsError(error: unknown, signal?: AbortSignal): boolean {
@@ -207,7 +184,7 @@ export class AkUsMarketCache {
           }),
         ];
 
-        await runWithConcurrency(tasks, US_FETCH_CONCURRENCY, notify, controller.signal);
+        await runWithConcurrency(tasks, US_FETCH_CONCURRENCY, { onDone: notify, signal: controller.signal });
         controller.signal.throwIfAborted();
         const snapshot: UsMarketSnapshot = {
           fetchedAt: now().toISOString(),

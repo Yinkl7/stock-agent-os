@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { atomicWriteUtf8, serializeByDir } from '../storage/atomic-file.js';
 
 const SUMMARY_HEADER = [
   '# 美股每日资讯与板块涨跌汇总台账',
@@ -10,33 +10,6 @@ const SUMMARY_HEADER = [
   '| 日期（记录日） | 美股交易日 | S&P 500 | Nasdaq | Dow Jones | 科技板块 (`XLK`) | 领涨板块 | 垫底板块 | 核心要点 | 日报链接 |',
   '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
 ];
-
-const writeQueues = new Map<string, Promise<void>>();
-
-async function atomicWriteUtf8(targetPath: string, content: string): Promise<void> {
-  const tempPath = `${targetPath}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, 'utf8');
-  try {
-    await rename(tempPath, targetPath);
-  } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-function serializeByDir<T>(reportDir: string, work: () => Promise<T>): Promise<T> {
-  const key = resolve(reportDir);
-  const prev = writeQueues.get(key) ?? Promise.resolve();
-  const next = prev.catch(() => {}).then(work);
-  const tail = next.then(() => undefined, () => undefined);
-  writeQueues.set(key, tail);
-  void tail.finally(() => {
-    if (writeQueues.get(key) === tail) {
-      writeQueues.delete(key);
-    }
-  });
-  return next;
-}
 
 export async function writeUsDailyArchive(
   reportDir: string,
@@ -49,7 +22,6 @@ export async function writeUsDailyArchive(
   }
 
   return serializeByDir(reportDir, async () => {
-    await mkdir(reportDir, { recursive: true });
     const reportPath = join(reportDir, `${reportDate}.md`);
     const summaryPath = join(reportDir, 'SUMMARY.md');
 

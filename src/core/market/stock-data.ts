@@ -1,3 +1,4 @@
+import { formatShanghaiDate } from '../utils/date.js';
 import type { AkQuery, AkResult, Stock, StockDataClient } from './types.js';
 export type { StockDataClient } from './types.js';
 
@@ -22,7 +23,6 @@ const reportFields = {
 } as const;
 const fieldPattern = new RegExp(Object.keys(reportFields).join('|'), 'gu');
 
-const shanghai = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
 const noticeEnding = /公告(?:有哪些|有什么|呢|吗)?[。！？!?]*$/u;
 const noticePeriod = /最近(?:\s*-?\d+\s*条)?|最新|今天|今日|昨天|昨日/gu;
 
@@ -58,7 +58,7 @@ function stockTargets(text: string): string[] {
 function absoluteDates(goal: string): string[] {
   return [...goal.matchAll(date)].map(match => {
     const [year, month, day] = match[1] ? match.slice(1, 4) : match.slice(4, 7);
-    return [year ?? shanghai.format(Date.now()).slice(0, 4), month!.padStart(2, '0'), day!.padStart(2, '0')].join('-');
+    return [year ?? formatShanghaiDate(Date.now()).slice(0, 4), month!.padStart(2, '0'), day!.padStart(2, '0')].join('-');
   });
 }
 
@@ -92,7 +92,7 @@ function noticeOptions({ period, values }: ReturnType<typeof noticeParts>, list:
   if (from && to) return { range: { from, to } };
   const yesterday = /昨天|昨日/u.test(period);
   if (yesterday || /最新|今天|今日/u.test(period) || (list && !period)) {
-    const day = shanghai.format(Date.now() + (yesterday ? -1 : 1) * 86_400_000);
+    const day = formatShanghaiDate(Date.now() + (yesterday ? -1 : 1) * 86_400_000);
     return { range: { from: day, to: day } };
   }
   return count ? { limit: Math.min(Number(count[0]), 10) } : {};

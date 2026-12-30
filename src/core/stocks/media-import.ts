@@ -35,8 +35,9 @@ export interface StockMediaImportParams {
   respond: (text: string) => Promise<void>;
   replyCard?: (card: CardJson) => Promise<string>;
   getMessage?: (messageId: string) => Promise<FetchedMessage | undefined>;
-  downloadResource?: (messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number) => Promise<DownloadedResource>;
+  downloadResource?: (messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal) => Promise<DownloadedResource>;
   acquireSlot?: () => (() => void) | undefined;
+  maxConcurrentTasks?: number;
   ocrTimeoutMs?: number;
 }
 
@@ -54,6 +55,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
     getMessage,
     downloadResource,
     acquireSlot,
+    maxConcurrentTasks = 4,
     ocrTimeoutMs = 120_000,
   } = params;
 
@@ -112,7 +114,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
   if (fileAttachments.length) {
     try {
       const targetFile = fileAttachments[0]!;
-      const downloaded = await downloadResource(sourceMessageId, targetFile.fileKey, 'file');
+      const downloaded = await downloadResource(sourceMessageId, targetFile.fileKey, 'file', undefined, AbortSignal.timeout(30_000));
       const parsed = parseStockFileBuffer(downloaded.data, targetFile.fileName);
       collectedTokens.push(...parsed.tokens);
       sourceLabel = targetFile.fileName ? `文件导入（${targetFile.fileName}）` : '文本文件导入';
@@ -123,7 +125,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
   } else if (imageAttachments.length) {
     const releaseSlot = acquireSlot ? acquireSlot() : (() => {});
     if (!releaseSlot) {
-      await respond('当前已有 4 个任务正在执行，请稍后再发送截图识别。');
+      await respond(`当前已有 ${maxConcurrentTasks} 个任务正在执行，请稍后再发送截图识别。`);
       return true;
     }
     try {
@@ -131,7 +133,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
       await respond(limitedImages.length > 1 ? `已收到 ${limitedImages.length} 张截图，正在识别自选股...` : '已收到截图，正在识别自选股...');
       const ocrSignal = AbortSignal.timeout(ocrTimeoutMs);
       for (const img of limitedImages) {
-        const downloaded = await downloadResource(sourceMessageId, img.imageKey, 'image');
+        const downloaded = await downloadResource(sourceMessageId, img.imageKey, 'image', undefined, ocrSignal);
         const extracted = await extractStocksFromImage(bot, downloaded.data, downloaded.contentType, runAi, ocrSignal);
         collectedTokens.push(...extracted);
       }

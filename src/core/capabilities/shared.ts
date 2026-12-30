@@ -2,7 +2,7 @@ import type { BotConfig } from '../../app/config.js';
 import { A_SHARE_CODE_PATTERN } from '../analysis/index.js';
 import type { AnnouncementReader } from '../announcements/index.js';
 import type { Stock, StockDataClient } from '../market/types.js';
-import { localTime } from '../news.js';
+import { formatLocalDateTime } from '../utils/date.js';
 import type {
   DispatchCapability,
   EvidenceBundle,
@@ -40,12 +40,11 @@ export interface MemberExecutionInput {
   onProgress?: (detail: string) => void;
 }
 
-export const SHANGHAI_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
 const SUMMARY_MAX_CHARS = 6000;
 export const EMPTY_STOCK_STORE = { list: async () => [] } as unknown as StockListStore;
 
 export function formatBeijingTime(ms: number): string {
-  return `${localTime(ms)} 北京时间`;
+  return `${formatLocalDateTime(ms)} 北京时间`;
 }
 
 export function clipSummary(value: string): string {

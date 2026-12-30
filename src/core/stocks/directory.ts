@@ -28,9 +28,16 @@ export function normalizeStockName(value: string): string {
   return halfwidth.replace(/\s+/g, '').toLowerCase();
 }
 
+interface InFlightDirectoryEntry {
+  promise: Promise<Stock[]>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+}
+
 export class StockDirectory {
   private cache?: { fetchedAt: number; list: Stock[] };
-  private inFlight?: Promise<Stock[]>;
+  private inFlight?: InFlightDirectoryEntry;
 
   constructor(
     private readonly client: StockDataClient,
@@ -43,25 +50,44 @@ export class StockDirectory {
     if (this.cache && this.now() - this.cache.fetchedAt < CACHE_TTL_MS) {
       return this.cache.list;
     }
-    if (!this.inFlight) {
-      const promise = this.client.listStocks(undefined)
+    if (!this.inFlight || this.inFlight.controller.signal.aborted) {
+      const controller = new AbortController();
+      const entry: InFlightDirectoryEntry = {
+        promise: undefined as unknown as Promise<Stock[]>,
+        controller,
+        waiters: 0,
+        settled: false,
+      };
+      const promise = this.client.listStocks(controller.signal)
         .then(list => {
           this.cache = { fetchedAt: this.now(), list };
           return list;
         })
         .finally(() => {
-          if (this.inFlight === promise) {
+          entry.settled = true;
+          if (this.inFlight === entry) {
             this.inFlight = undefined;
           }
         });
       promise.catch(() => {});
-      this.inFlight = promise;
+      entry.promise = promise;
+      this.inFlight = entry;
     }
+    const entry = this.inFlight;
+    entry.waiters++;
     try {
-      return await raceWithAbort(this.inFlight, signal);
+      return await raceWithAbort(entry.promise, signal);
     } catch (error) {
       if (signal?.aborted && error === signal.reason) throw error;
       return undefined;
+    } finally {
+      entry.waiters--;
+      if (entry.waiters === 0 && !entry.settled) {
+        entry.controller.abort();
+        if (this.inFlight === entry) {
+          this.inFlight = undefined;
+        }
+      }
     }
   }
 

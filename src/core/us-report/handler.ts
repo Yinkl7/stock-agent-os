@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { BotConfig } from '../../app/config.js';
 import type { StockDataClient, UsMarketSnapshot } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
+import { formatNewYorkDateTime } from '../utils/date.js';
 import { writeUsDailyArchive } from './archive.js';
 import { ALL_US_TRACKED_SYMBOLS, US_SECTORS, US_TECH_GROUPS, US_TOTAL_TRACKED_COUNT } from './catalog.js';
 import {
@@ -26,31 +27,6 @@ import {
 const COMMAND_PATTERN = /^\/(?:美股日报|美股简报|美股资讯)(?:\s+(?:一下|今日|今天))?$/u;
 const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票|复盘)/i;
 const NATURAL_PATTERN = /(?:(?:今日|今天|每日|最新|盘后)?美股(?:每日)?(?:日报|简报|资讯日报|盘后日报|板块涨跌日报)|(?:生成|发送|查看|来份|来一份|帮我做个?)\s*(?:今日|今天)?美股(?:日报|简报))/u;
-
-const NY_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
-const NY_TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'America/New_York',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  weekday: 'short',
-  hour12: false,
-});
-
-function formatNewYorkTime(now: number): { nyDate: string; nyTimeText: string } {
-  const date = new Date(now);
-  const nyDate = NY_DATE_FORMAT.format(date);
-  const parts = new Map(NY_TIME_FORMAT.formatToParts(date).map(part => [part.type, part.value]));
-  const hour = parts.get('hour') === '24' ? '00' : (parts.get('hour') ?? '00');
-  const minute = parts.get('minute') ?? '00';
-  const weekday = parts.get('weekday') ?? '';
-  return {
-    nyDate,
-    nyTimeText: `${nyDate} ${hour}:${minute}（${weekday}）`,
-  };
-}
 
 export function isUsDailyReportCommand(text: string): boolean {
   return COMMAND_PATTERN.test(text.trim());
@@ -174,7 +150,7 @@ export async function runUsDailyReport(params: {
   const { bot, goal, now, reportDir, newsCli = 'agy', stockData, runAi, signal, onProgress } = params;
   signal.throwIfAborted();
 
-  const { nyDate, nyTimeText } = formatNewYorkTime(now);
+  const { nyDate, nyTimeText } = formatNewYorkDateTime(now);
   const reportFileName = `${nyDate}.md`;
 
   if (newsCli === 'agy') {

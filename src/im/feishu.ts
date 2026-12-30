@@ -30,7 +30,7 @@ export interface FeishuBot {
   sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<void>;
   sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<string>;
   getMessage?(messageId: string): Promise<FetchedMessage | undefined>;
-  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
+  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal): Promise<DownloadedResource>;
   close(): void;
 }
 export interface FeishuPorts {
@@ -41,7 +41,7 @@ export interface FeishuPorts {
   sendText?(receiveIdType: ReceiveIdType, receiveId: string, text: string): Promise<unknown>;
   sendCard?(receiveIdType: ReceiveIdType, receiveId: string, card: CardJson): Promise<unknown>;
   getMessage?(messageId: string): Promise<unknown>;
-  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
+  downloadResource?(messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal): Promise<DownloadedResource>;
   start(handler: (event: unknown) => void, onCardAction?: (event: unknown) => CardActionResponse | undefined | Promise<CardActionResponse | undefined>): Promise<void>;
   close(): void;
 }
@@ -59,6 +59,14 @@ const fetchedMessageSchema = z.object({
   }).optional(),
 });
 const DEFAULT_MAX_RESOURCE_BYTES = 10 * 1024 * 1024;
+const DEFAULT_RESOURCE_STREAM_TIMEOUT_MS = 30_000;
+let larkHttpTimeoutConfigured = false;
+
+function ensureLarkHttpTimeout(): void {
+  if (larkHttpTimeoutConfigured) return;
+  Lark.defaultHttpInstance.defaults.timeout = 15000;
+  larkHttpTimeoutConfigured = true;
+}
 
 function formatByteLimit(maxBytes: number): string {
   if (maxBytes >= 1024 * 1024) {
@@ -68,18 +76,95 @@ function formatByteLimit(maxBytes: number): string {
   return `${maxBytes} 字节`;
 }
 
-export function readLimitedStream(stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> {
+function abortDownloadError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'TimeoutError') {
+    return new Error('飞书附件下载超时');
+  }
+  return new Error('飞书附件下载已取消');
+}
+
+function destroyStreamQuietly(stream: unknown): void {
+  if (stream && typeof stream === 'object' && 'destroy' in stream && typeof stream.destroy === 'function') {
+    try { (stream as { destroy: () => void }).destroy(); } catch { /* 忽略清理期异常 */ }
+  }
+}
+
+function raceStreamRequestWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.then(value => onLateResolve?.(value), () => {});
+    return Promise.reject(abortDownloadError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortDownloadError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        reject(error);
+      },
+    );
+  });
+}
+
+export function readLimitedStream(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<Buffer> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RESOURCE_STREAM_TIMEOUT_MS;
+  const signal = options.signal;
+  if (signal?.aborted) {
+    destroyStreamQuietly(stream);
+    return Promise.reject(abortDownloadError(signal));
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => fail(abortDownloadError(signal));
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
     const fail = (error: Error) => {
       if (settled) return;
       settled = true;
-      if ('destroy' in stream && typeof stream.destroy === 'function') stream.destroy();
+      cleanup();
+      destroyStreamQuietly(stream);
       reject(error);
     };
+    timer = setTimeout(() => fail(new Error('飞书附件下载超时')), timeoutMs);
+    timer.unref();
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
@@ -91,6 +176,7 @@ export function readLimitedStream(stream: NodeJS.ReadableStream, maxBytes: numbe
     stream.on('end', () => {
       if (settled) return;
       settled = true;
+      cleanup();
       resolve(Buffer.concat(chunks));
     });
     stream.on('error', () => fail(new Error('飞书附件下载失败，请检查 im:resource 权限')));
@@ -229,10 +315,16 @@ export async function connectFeishu(ports: FeishuPorts, onMessage: OnMessage, on
         },
       } : {}),
       ...(ports.downloadResource ? {
-        async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES) {
-          try { return await ports.downloadResource!(messageId, fileKey, type, maxBytes); }
+        async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES, signal?: AbortSignal) {
+          if (signal?.aborted) throw abortDownloadError(signal);
+          try { return await ports.downloadResource!(messageId, fileKey, type, maxBytes, signal); }
           catch (error) {
-            if (error instanceof Error && error.message.includes('大小超过')) throw error;
+            if (signal?.aborted) throw abortDownloadError(signal);
+            if (error instanceof Error && (
+              error.message.includes('大小超过')
+              || error.message.includes('超时')
+              || error.message.includes('取消')
+            )) throw error;
             throw new Error('飞书附件下载失败，请检查 im:resource 权限');
           }
         },
@@ -253,8 +345,8 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
     warn: () => console.warn('[飞书 SDK] 连接警告，请检查网络及应用配置'),
     info: () => {}, debug: () => {}, trace: () => {},
   };
-  // 当前进程专用于机器人服务，为 SDK 的鉴权与消息请求设置超时。
-  Lark.defaultHttpInstance.defaults.timeout = 15000;
+  // 当前进程专用于机器人服务，为 SDK 的鉴权与消息请求设置单次全局超时。
+  ensureLarkHttpTimeout();
   const client = new Lark.Client({ appId, appSecret, loggerLevel: Lark.LoggerLevel.warn, logger });
   let ws: Lark.WSClient | undefined;
   return connectFeishu({
@@ -271,11 +363,18 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       data: { receive_id: receiveId, msg_type: 'interactive', content: JSON.stringify(card) },
     }),
     getMessage: messageId => client.im.message.get({ path: { message_id: messageId } }),
-    async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES) {
-      const response = await client.im.messageResource.get({
-        path: { message_id: messageId, file_key: fileKey },
-        params: { type },
-      });
+    async downloadResource(messageId, fileKey, type, maxBytes = DEFAULT_MAX_RESOURCE_BYTES, signal?: AbortSignal) {
+      if (signal?.aborted) throw abortDownloadError(signal);
+      const response = await raceStreamRequestWithAbort(
+        client.im.messageResource.get({
+          path: { message_id: messageId, file_key: fileKey },
+          params: { type },
+        }),
+        signal,
+        lateResponse => {
+          try { destroyStreamQuietly(lateResponse.getReadableStream()); } catch { /* 忽略清理期异常 */ }
+        },
+      );
       const headers = typeof response.headers === 'object' && response.headers !== null
         ? response.headers as Record<string, unknown>
         : undefined;
@@ -286,7 +385,7 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       }
       const rawType = headers?.['content-type'];
       const contentType = typeof rawType === 'string' ? rawType : undefined;
-      const data = await readLimitedStream(response.getReadableStream(), maxBytes);
+      const data = await readLimitedStream(response.getReadableStream(), maxBytes, { signal });
       return { data, ...(contentType ? { contentType } : {}) };
     },
     start: (handler, cardActionHandler) => new Promise<void>((resolve, reject) => {

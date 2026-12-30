@@ -6,6 +6,7 @@ import type { AkResult, Notice, Stock, StockAnalysisSnapshot, StockDataClient } 
 import type { RunAi } from '../protocol.js';
 import type { StockListStore } from '../stocks/store.js';
 import { delayAbortable } from '../utils/abort.js';
+import { formatShanghaiDate } from '../utils/date.js';
 import { writeStockAnalysisArchive } from './archive.js';
 import { deepReadNotices, type AnalyzedNoticeInput, type NoticeBodyReader } from './notices.js';
 import { extractStockAnalysisTargets, findMentionedStocksInText, resolveAnalysisStock } from './parser.js';
@@ -18,7 +19,6 @@ import {
   type StockAnalysisAiOutput,
 } from './report.js';
 
-const SHANGHAI_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
 const STAGE1_TIMEOUT_MS = 75_000;
 const NOTICE_READ_STAGE_TIMEOUT_MS = 60_000;
 const AI_SYNTHESIS_TIMEOUT_MS = 120_000;
@@ -396,7 +396,7 @@ export async function runStockAnalysis(params: {
 
   let archiveRelPath: string | undefined;
   try {
-    const reportDate = SHANGHAI_DATE.format(now);
+    const reportDate = formatShanghaiDate(now);
     const archiveMarkdown = renderUnifiedAnalysisMarkdown(
       snapshot,
       noticeExtracted.status,

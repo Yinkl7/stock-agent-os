@@ -2,6 +2,7 @@ import type { BotConfig } from '../../app/config.js';
 import type { AkResult, DailyStockFlow, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
 import type { StockListStore } from '../stocks/store.js';
+import { formatShanghaiDate } from '../utils/date.js';
 import {
   buildStockReview,
   extractQuoteBars,
@@ -10,7 +11,6 @@ import {
   type WatchlistReviewSummary,
 } from './metrics.js';
 
-const SHANGHAI_DATE = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
 const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票)/i;
 const COMMAND_PATTERN = /^\/(?:盘后|收盘|清单|自选股?)?复盘(?:\s+(?:一下|今日|今天))?$/u;
 const COLLOQUIAL_PATTERN = /^(?:(?:请|帮我|麻烦|给我)\s*)*(?:(?:做个|来个|来一份|来份|搞个)\s*)?(?:今日|今天)?\s*(?:盘后|收盘|自选股?|清单)?复盘(?:\s*(?:一下|吧|呀|吗))?[。！？!?]*$/u;
@@ -92,7 +92,7 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     '你运行在飞书问答服务中。不读取文件、不执行命令、不调用外部工具，也不依赖额外的外部检索报告。',
     `你的身份是 ${bot.id}（${bot.role}），本次负责基于程序传入的确定性盘后指标写自选股复盘点评。`,
     '以下 JSON 数据为本次从真实行情接口核对提取的唯一事实依据。请仅围绕这些量化事实分析，严禁编造任何未提供的新闻、公告、财报数字、价格预测或买卖指令，不作收益承诺。',
-    `生成时刻：${SHANGHAI_DATE.format(now)}（北京时间）。`,
+    `生成时刻：${formatShanghaiDate(now)}（北京时间）。`,
     '请直接撰写 200～350 个中文字符的「盘后复盘点评」，结构清晰、克制客观：',
     '1. 整体强弱、涨跌结构与资金流向特征；',
     '2. 点评 2～3 只重点领涨、领跌或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
@@ -133,8 +133,8 @@ export async function runWatchlistReview(params: {
     };
   }
 
-  const today = SHANGHAI_DATE.format(now);
-  const fromDate = SHANGHAI_DATE.format(now - 45 * 86_400_000);
+  const today = formatShanghaiDate(now);
+  const fromDate = formatShanghaiDate(now - 45 * 86_400_000);
 
   let flowMap = new Map<string, DailyStockFlow>();
   let thsAvailable = false;

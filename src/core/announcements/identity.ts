@@ -1,5 +1,7 @@
+import { formatShanghaiDate } from '../utils/date.js';
+
 export function dayAtShanghai(ms: number): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(ms);
+  return formatShanghaiDate(ms);
 }
 
 export function normalizeTitle(value: string): string {

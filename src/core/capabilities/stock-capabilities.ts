@@ -10,6 +10,7 @@ import { stockChoices } from '../market/stock-data.js';
 import type { Stock, StockAnalysisSnapshot, StockDataClient } from '../market/types.js';
 import { buildPrompt, type EvidenceItem, type MemberExecutionResult } from '../protocol.js';
 import { isWatchlistReviewRequest, runWatchlistReview } from '../review/index.js';
+import { formatShanghaiDate } from '../utils/date.js';
 import {
   buildPayload,
   clipSummary,
@@ -17,7 +18,6 @@ import {
   extractValidStockCodes,
   formatBeijingTime,
   nextTempId,
-  SHANGHAI_DATE,
   uniqueStrings,
   type MemberExecutionInput,
 } from './shared.js';
@@ -204,7 +204,7 @@ async function runStockSnapshotCapability(input: MemberExecutionInput): Promise<
   };
   const dateLabel = snapshot.valuation.status === 'ok' && snapshot.valuation.data.date
     ? snapshot.valuation.data.date
-    : SHANGHAI_DATE.format(input.now);
+    : formatShanghaiDate(input.now);
   const coreMarkdown = renderCoreSectionsMarkdown(snapshot, { inWatchlist: false }).join('\n');
   const snapshotItem: EvidenceItem = {
     id: nextTempId('D', input.evidence.items, []),
@@ -288,7 +288,7 @@ async function runStockDeepAnalysisCapability(input: MemberExecutionInput): Prom
     };
   }
 
-  const dateLabel = SHANGHAI_DATE.format(input.now);
+  const dateLabel = formatShanghaiDate(input.now);
   const item: EvidenceItem = {
     id: nextTempId('D', input.evidence.items, []),
     kind: 'aktools_data',
@@ -362,7 +362,7 @@ async function runWatchlistReviewCapability(input: MemberExecutionInput): Promis
   const item: EvidenceItem = {
     id: nextTempId('D', input.evidence.items, []),
     kind: 'aktools_data',
-    title: `自选股盘后复盘客观数据（${SHANGHAI_DATE.format(input.now)}）`,
+    title: `自选股盘后复盘客观数据（${formatShanghaiDate(input.now)}）`,
     summary: clipSummary(result.dataText),
     fetchedAt: formatBeijingTime(input.now),
     sourceLabel: 'AKTools',

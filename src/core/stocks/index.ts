@@ -32,8 +32,9 @@ export class StockModule {
     respond: (text: string) => Promise<void>;
     replyCard?: (card: CardJson) => Promise<string>;
     getMessage?: (messageId: string) => Promise<FetchedMessage | undefined>;
-    downloadResource?: (messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number) => Promise<DownloadedResource>;
+    downloadResource?: (messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal) => Promise<DownloadedResource>;
     acquireSlot?: () => (() => void) | undefined;
+    maxConcurrentTasks?: number;
     ocrTimeoutMs?: number;
   }): Promise<boolean> {
     return handleStockMediaImport({

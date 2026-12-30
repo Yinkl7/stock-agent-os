@@ -18,6 +18,8 @@ const botSchema = z.strictObject({
 const configSchema = z.strictObject({
   teamLeader: id,
   maxDispatches: z.number().int().min(1).max(8).default(3),
+  maxConcurrentTasks: z.number().int().min(1).max(16).default(4),
+  progressIntervalMs: z.number().int().min(100).max(30000).default(3000),
   announcementConcurrency: z.number().int().min(1).max(3).default(2),
   cliTimeoutMs: z.number().int().min(1000).max(600000).default(120000),
   usReportCli: z.enum(['agy', 'claude']).default('agy'),
@@ -25,7 +27,9 @@ const configSchema = z.strictObject({
 });
 export type CliId = 'claude' | 'codex';
 export type BotConfig = z.infer<typeof botSchema> & { appId: string; appSecret: string; ownerOpenId?: string };
-export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'announcementConcurrency' | 'usReportCli'> & {
+export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'maxConcurrentTasks' | 'progressIntervalMs' | 'announcementConcurrency' | 'usReportCli'> & {
+  maxConcurrentTasks?: number;
+  progressIntervalMs?: number;
   announcementConcurrency?: number;
   usReportCli?: 'agy' | 'claude';
   bots: BotConfig[];

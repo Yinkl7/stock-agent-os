@@ -42,10 +42,10 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       if (!bot?.getMessage) throw new Error('机器人尚未就绪或不支持读取引用消息');
       return bot.getMessage(messageId);
     },
-    async downloadResource(botId, messageId, fileKey, type, maxBytes) {
+    async downloadResource(botId, messageId, fileKey, type, maxBytes, signal) {
       const bot = bots.get(botId);
       if (!bot?.downloadResource) throw new Error('机器人尚未就绪或不支持下载附件');
-      return bot.downloadResource(messageId, fileKey, type, maxBytes);
+      return bot.downloadResource(messageId, fileKey, type, maxBytes, signal);
     },
   });
   let startingId = '';

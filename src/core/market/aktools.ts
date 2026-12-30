@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { boardResult } from './aktools-board.js';
 import { AkDirectoryCache, resolveDirectoryName, type DirectorySnapshot } from './aktools-directory.js';
+import { formatShanghaiDate } from '../utils/date.js';
 import { AkDailyFlowCache } from './aktools-flows.js';
 import { AkStockAnalysisCache } from './aktools-analysis.js';
 import { AkUsMarketCache } from './aktools-us.js';
@@ -231,7 +232,7 @@ export class AkTools {
     const query = querySchema.parse(input);
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     const http = new AkHttp(port, timeoutMs, signal, this.cooldown);
-    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now());
+    const today = formatShanghaiDate(now());
     let names: Promise<DirectorySnapshot> | undefined;
     const limited = new Set<string>();
     const results: AkResult[] = [];

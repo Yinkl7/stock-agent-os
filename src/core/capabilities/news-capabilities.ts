@@ -9,6 +9,7 @@ import type { AkQuery, AkResult, Stock } from '../market/types.js';
 import { renderNews, type SearchReport } from '../news.js';
 import { buildPrompt, type EvidenceItem, type MemberExecutionResult } from '../protocol.js';
 import { isWatchlistNoticeScope, sanitizeNoticeQuery, stripAnalysisWrappers } from '../task-router.js';
+import { formatShanghaiDate } from '../utils/date.js';
 import {
   buildPayload,
   clipSummary,
@@ -16,7 +17,6 @@ import {
   formatBeijingTime,
   mergeQuickAddStocks,
   nextTempId,
-  SHANGHAI_DATE,
   uniqueStrings,
   type MemberExecutionInput,
 } from './shared.js';
@@ -222,7 +222,7 @@ async function runAShareDataCapability(
   }
 
   const fetchedAt = formatBeijingTime(input.now);
-  const dateLabel = SHANGHAI_DATE.format(input.now);
+  const dateLabel = formatShanghaiDate(input.now);
   const evidenceItems: EvidenceItem[] = [];
   const gaps: string[] = [];
   const resolvedStocks: Stock[] = [];

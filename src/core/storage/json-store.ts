@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { atomicWriteUtf8 } from './atomic-file.js';
 
 export interface JsonStoreOptions<T> {
   filePath: string;
@@ -58,15 +58,7 @@ export class JsonStore<T> {
   }
 
   private async writeInternal(data: T): Promise<void> {
-    await mkdir(dirname(this.options.filePath), { recursive: true });
-    const tmpPath = `${this.options.filePath}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
-      await rename(tmpPath, this.options.filePath);
-    } catch (error) {
-      await rm(tmpPath, { force: true }).catch(() => {});
-      throw error;
-    }
+    await atomicWriteUtf8(this.options.filePath, JSON.stringify(data, null, 2) + '\n');
   }
 
   read(): Promise<T> {

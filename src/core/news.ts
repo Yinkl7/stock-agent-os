@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { formatLocalDateTime } from './utils/date.js';
 
 export type EvidenceKind = 'web_search' | 'aktools_data' | 'announcement';
 
@@ -51,7 +52,7 @@ const selection = z.strictObject({
   zone: z.string().default('Asia/Shanghai'),
 });
 export function localTime(ms: number, zone = 'Asia/Shanghai'): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: zone, dateStyle: 'short', timeStyle: 'medium' }).format(ms);
+  return formatLocalDateTime(ms, zone);
 }
 
 // CLI 不提供单独的发布时间。只读带发布标识的时间，保留日期/分钟/秒精度。

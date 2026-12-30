@@ -97,16 +97,29 @@ async function fetchDailyFlows(rows: RawRow[]): Promise<DailyStockFlow[]> {
   return flows;
 }
 
-export type ReadDailyFlowRows = (port: number, timeoutMs: number, cooldown: Map<string, number>) => Promise<RawRow[]>;
+export type ReadDailyFlowRows = (
+  port: number,
+  timeoutMs: number,
+  cooldown: Map<string, number>,
+  signal?: AbortSignal,
+) => Promise<RawRow[]>;
+
+interface InFlightDailyFlowEntry {
+  port: number;
+  promise: Promise<DailyStockFlow[]>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+}
 
 export class AkDailyFlowCache {
   private static readonly FLOW_TTL_MS = 60_000;
   private cache?: DailyFlowSnapshot;
-  private inFlight?: { port: number; promise: Promise<DailyStockFlow[]> };
+  private inFlight?: InFlightDailyFlowEntry;
 
   constructor(
-    private readonly readRows: ReadDailyFlowRows = (port, timeoutMs, cooldown) =>
-      new AkHttp(port, Math.max(timeoutMs, 30_000), undefined, cooldown).read('stock_fund_flow_individual_ths', { symbol: '即时' }),
+    private readonly readRows: ReadDailyFlowRows = (port, timeoutMs, cooldown, signal) =>
+      new AkHttp(port, Math.max(timeoutMs, 30_000), signal, cooldown).read('stock_fund_flow_individual_ths', { symbol: '即时' }),
   ) {}
 
   async load(
@@ -121,21 +134,43 @@ export class AkDailyFlowCache {
     if (this.cache && this.cache.port === port && nowMs - this.cache.fetchedAt < AkDailyFlowCache.FLOW_TTL_MS) {
       return this.cache.flows;
     }
-    if (!this.inFlight || this.inFlight.port !== port) {
-      const promise = this.readRows(port, timeoutMs, cooldown)
+    if (!this.inFlight || this.inFlight.port !== port || this.inFlight.controller.signal.aborted) {
+      const controller = new AbortController();
+      const entry: InFlightDailyFlowEntry = {
+        port,
+        promise: undefined as unknown as Promise<DailyStockFlow[]>,
+        controller,
+        waiters: 0,
+        settled: false,
+      };
+      const promise = this.readRows(port, timeoutMs, cooldown, controller.signal)
         .then(rows => fetchDailyFlows(rows))
         .then(flows => {
           this.cache = { port, fetchedAt: now().getTime(), flows };
           return flows;
         })
         .finally(() => {
-          if (this.inFlight?.promise === promise) {
+          entry.settled = true;
+          if (this.inFlight === entry) {
             this.inFlight = undefined;
           }
         });
       promise.catch(() => {});
-      this.inFlight = { port, promise };
+      entry.promise = promise;
+      this.inFlight = entry;
     }
-    return raceWithAbort(this.inFlight.promise, signal);
+    const entry = this.inFlight;
+    entry.waiters++;
+    try {
+      return await raceWithAbort(entry.promise, signal);
+    } finally {
+      entry.waiters--;
+      if (entry.waiters === 0 && !entry.settled) {
+        entry.controller.abort();
+        if (this.inFlight === entry) {
+          this.inFlight = undefined;
+        }
+      }
+    }
   }
 }

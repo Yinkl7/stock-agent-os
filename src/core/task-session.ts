@@ -12,6 +12,12 @@ import type { CardAction, CardActionResponse } from '../im/feishu.js';
 import { delayAbortable } from './utils/abort.js';
 
 const SAFE_SINGLE_CARD_BYTES = 24_000;
+const DEFAULT_PROGRESS_INTERVAL_MS = 3_000;
+const MAX_PROGRESS_BACKOFF_MS = 30_000;
+
+function logDeliveryFailure(stage: string, error: unknown): void {
+  console.warn(`[飞书] ${stage} 发送失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+}
 
 export function failureDetails(error: unknown): string {
   if (!(error instanceof Error)) return 'failure_code=unknown';
@@ -47,6 +53,7 @@ interface ActiveTaskState {
   useCard: boolean;
   fallbackOnCardError: boolean;
   progressIntervalMs: number;
+  consecutiveProgressFailures: number;
   delivery: DeliveryChannel;
   cardMessageId?: string;
   terminal: boolean;
@@ -102,11 +109,13 @@ export class TaskSession {
 
     const preview = this.fitWithinCardBytes(markdown);
     this.state.detail = preview;
-    if (this.state.progressTimer) clearTimeout(this.state.progressTimer);
+    this.clearProgressTimer();
     try {
       await this.updateCard('running', preview);
+      this.state.consecutiveProgressFailures = 0;
     } catch (error) {
       if (error === this.state.controller.signal.reason && this.state.controller.signal.aborted) throw error;
+      this.state.consecutiveProgressFailures = Math.min(4, this.state.consecutiveProgressFailures + 1);
       console.warn('[飞书] 阶段进度卡片更新失败，将在下次计时继续尝试');
     } finally {
       if (!this.state.terminal) this.scheduleProgressUpdate();
@@ -131,7 +140,7 @@ export class TaskSession {
 
     if (estimateCardBytes(candidateCard) <= SAFE_SINGLE_CARD_BYTES) {
       this.state.terminal = true;
-      if (this.state.progressTimer) clearTimeout(this.state.progressTimer);
+      this.clearProgressTimer();
       try {
         await this.updateCard('success', '执行完成', fullMarkdown, quickAddStocks);
         return;
@@ -142,7 +151,7 @@ export class TaskSession {
       }
     }
 
-    await this.finishByByteChunks(fullMarkdown, quickAddStocks);
+    await this.deliverCardParts(splitMarkdownAnswer(fullMarkdown, 3_500), quickAddStocks, 250);
   }
 
   private fitWithinCardBytes(markdown: string): string {
@@ -162,10 +171,16 @@ export class TaskSession {
     return `${markdown.slice(0, sliceLen).trimEnd()}\n\n> …内容较长，完整版将在分析完成后呈现。`;
   }
 
-  private async finishByByteChunks(fullMarkdown: string, quickAddStocks?: StockCardEntry[]): Promise<void> {
+  private clearProgressTimer(): void {
+    if (this.state.progressTimer) {
+      clearTimeout(this.state.progressTimer);
+      this.state.progressTimer = undefined;
+    }
+  }
+
+  private async deliverCardParts(parts: string[], quickAddStocks?: StockCardEntry[], paceMs = 0): Promise<void> {
     this.state.terminal = true;
-    if (this.state.progressTimer) clearTimeout(this.state.progressTimer);
-    const parts = splitMarkdownAnswer(fullMarkdown, 3_500);
+    this.clearProgressTimer();
     for (const [index, part] of parts.entries()) {
       this.state.controller.signal.throwIfAborted();
       const footerStocks = index === parts.length - 1 ? quickAddStocks : undefined;
@@ -176,15 +191,18 @@ export class TaskSession {
           await this.state.delivery.sendContinuationCard(
             buildAnswerContinuationCard(this.state.cardTitle, index + 1, parts.length, part, footerStocks),
           );
-          if (index + 1 < parts.length) await delayAbortable(250, this.state.controller.signal);
+          if (paceMs > 0 && index + 1 < parts.length) {
+            await delayAbortable(paceMs, this.state.controller.signal);
+          }
         } else {
           await this.state.delivery.sendText(part);
         }
       } catch (error) {
         if (!this.state.fallbackOnCardError) throw error;
-        console.warn('[飞书] 续卡发送失败，改用文字回复剩余内容');
+        console.warn('[飞书] 结果卡片发送失败，改用文字回复剩余内容');
         if (index === 0) {
-          await this.updateCard('success', '执行完成，详细内容已改用文字回复。', '执行完成，详细内容已改用文字回复。').catch(() => {});
+          await this.updateCard('success', '执行完成，详细内容已改用文字回复。', '执行完成，详细内容已改用文字回复。')
+            .catch(err => logDeliveryFailure('fallback_card_update', err));
         }
         return this.state.delivery.sendText(parts.slice(index).join('\n\n'));
       }
@@ -194,59 +212,51 @@ export class TaskSession {
   async finish(answer: string, quickAddStocks?: StockCardEntry[]): Promise<void> {
     this.state.controller.signal.throwIfAborted();
     if (!this.state.cardMessageId) {
+      this.state.terminal = true;
+      this.clearProgressTimer();
       if (quickAddStocks?.length && this.state.delivery.sendCard) {
         const sent = await this.state.delivery.sendCard(buildStockDataCard(this.state.cardTitle, answer, quickAddStocks))
           .then(() => true)
-          .catch(() => false);
+          .catch(err => {
+            logDeliveryFailure('stock_data_card', err);
+            return false;
+          });
         if (sent) return;
       }
       return this.state.delivery.sendText(answer);
     }
 
-    this.state.terminal = true;
-    const parts = splitMarkdownAnswer(answer);
-    for (const [index, part] of parts.entries()) {
-      const footerStocks = index === parts.length - 1 ? quickAddStocks : undefined;
-      try {
-        if (index === 0) {
-          await this.updateCard('success', '执行完成', part, footerStocks);
-        } else if (this.state.delivery.sendContinuationCard) {
-          await this.state.delivery.sendContinuationCard(
-            buildAnswerContinuationCard(this.state.cardTitle, index + 1, parts.length, part, footerStocks),
-          );
-        } else {
-          await this.state.delivery.sendText(part);
-        }
-      } catch (error) {
-        if (!this.state.fallbackOnCardError) throw error;
-        console.warn('[飞书] 结果卡片发送失败，改用文字回复剩余内容');
-        if (index === 0) {
-          await this.updateCard('success', '执行完成，详细内容已改用文字回复。', '执行完成，详细内容已改用文字回复。').catch(() => {});
-        }
-        return this.state.delivery.sendText(parts.slice(index).join('\n\n'));
-      }
-    }
+    await this.deliverCardParts(splitMarkdownAnswer(answer), quickAddStocks, 0);
   }
 
   async markCancelled(): Promise<void> {
     if (this.state.useCard && !this.state.terminal) {
       this.state.terminal = true;
-      await this.updateCard('cancelled', '任务已终止').catch(() => {});
+      this.clearProgressTimer();
+      await this.updateCard('cancelled', '任务已终止')
+        .catch(err => logDeliveryFailure('cancelled_card_update', err));
     }
   }
 
   async fail(textDetail: string, cardDetail: string): Promise<void> {
+    this.state.terminal = true;
+    this.clearProgressTimer();
     if (this.state.useCard) {
-      this.state.terminal = true;
-      if (this.state.cardMessageId) await this.updateCard('failed', cardDetail).catch(() => {});
-      else await this.state.delivery.sendText(cardDetail).catch(() => {});
+      if (this.state.cardMessageId) {
+        await this.updateCard('failed', cardDetail)
+          .catch(err => logDeliveryFailure('failed_card_update', err));
+      } else {
+        await this.state.delivery.sendText(cardDetail)
+          .catch(err => logDeliveryFailure('failed_card_fallback_text', err));
+      }
       return;
     }
-    await this.state.delivery.sendText(textDetail).catch(() => {});
+    await this.state.delivery.sendText(textDetail)
+      .catch(err => logDeliveryFailure('failed_text_reply', err));
   }
 
   dispose(): void {
-    if (this.state.progressTimer) clearTimeout(this.state.progressTimer);
+    this.clearProgressTimer();
     this.registry.delete(this.state.taskId);
   }
 
@@ -273,14 +283,28 @@ export class TaskSession {
   }
 
   private scheduleProgressUpdate(): void {
+    if (this.state.terminal) return;
+    this.clearProgressTimer();
+    const delayMs = Math.min(
+      MAX_PROGRESS_BACKOFF_MS,
+      this.state.progressIntervalMs * (2 ** this.state.consecutiveProgressFailures),
+    );
     this.state.progressTimer = setTimeout(() => {
       if (this.state.terminal) return;
-      void this.updateCard('running', this.state.detail).catch(() => {
-        console.warn('[飞书] 执行计时卡片更新失败');
-      }).finally(() => {
-        if (!this.state.terminal) this.scheduleProgressUpdate();
-      });
-    }, this.state.progressIntervalMs);
+      void this.updateCard('running', this.state.detail)
+        .then(
+          () => {
+            this.state.consecutiveProgressFailures = 0;
+          },
+          error => {
+            this.state.consecutiveProgressFailures = Math.min(4, this.state.consecutiveProgressFailures + 1);
+            logDeliveryFailure('progress_timer_card_update', error);
+          },
+        )
+        .finally(() => {
+          if (!this.state.terminal) this.scheduleProgressUpdate();
+        });
+    }, delayMs);
     this.state.progressTimer.unref();
   }
 }
@@ -308,7 +332,8 @@ export class TaskSessionManager {
       startedAt: Date.now(),
       useCard: params.useCard,
       fallbackOnCardError: params.fallbackOnCardError,
-      progressIntervalMs: params.progressIntervalMs ?? 1000,
+      progressIntervalMs: params.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS,
+      consecutiveProgressFailures: 0,
       delivery: params.delivery,
       terminal: false,
       detail: params.initialDetail,

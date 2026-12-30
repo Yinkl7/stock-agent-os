@@ -11,9 +11,9 @@
     "dev": "tsx watch --include .env --include 'config/*.json' src/index.ts",
     "start": "tsx src/index.ts",
     "check:config": "tsx src/index.ts --check-config",
-    "test": "tsx --test --test-timeout=10000 tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=2 --test-timeout=10000 tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.build.json"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "1.72.0",

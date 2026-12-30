@@ -40,7 +40,7 @@ export interface ProactiveMessagePorts {
 
 export interface MediaResourcePorts {
   getMessage?(botId: string, messageId: string): Promise<FetchedMessage | undefined>;
-  downloadResource?(botId: string, messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number): Promise<DownloadedResource>;
+  downloadResource?(botId: string, messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal): Promise<DownloadedResource>;
 }
 
 export type TaskCardPorts = CardPorts & ProactiveMessagePorts & MediaResourcePorts;
@@ -85,7 +85,10 @@ export class Team {
     if (!bot) return;
     const key = `${botId}:${message.messageId}`;
     const now = Date.now();
-    for (const [entry, at] of this.seen) { if (now - at > 3600000) this.seen.delete(entry); }
+    for (const [entry, at] of this.seen) {
+      if (now - at <= 3600000) break;
+      this.seen.delete(entry);
+    }
     if (this.seen.has(key)) return;
     this.seen.set(key, now);
     if (this.seen.size > 10000) this.seen.delete(this.seen.keys().next().value!);
@@ -113,9 +116,10 @@ export class Team {
         replyCard,
         getMessage: this.cards?.getMessage ? messageId => this.cards!.getMessage!(botId, messageId) : undefined,
         downloadResource: this.cards?.downloadResource
-          ? (messageId, fileKey, type, maxBytes) => this.cards!.downloadResource!(botId, messageId, fileKey, type, maxBytes)
+          ? (messageId, fileKey, type, maxBytes, signal) => this.cards!.downloadResource!(botId, messageId, fileKey, type, maxBytes, signal)
           : undefined,
         acquireSlot: () => this.acquireSlot(),
+        maxConcurrentTasks: this.maxConcurrentTasks,
         ocrTimeoutMs: Math.min(this.config.cliTimeoutMs, 120_000),
       });
       if (handledMedia) return;
@@ -278,16 +282,17 @@ export class Team {
       stockData: this.stockData,
     });
     if (route.kind === 'rejected') {
-      await delivery.sendText(route.message).catch(() => {});
+      await delivery.sendText(route.message).catch(err => this.logReplyFailure(`bot=${botId}`, 'rejected', err));
       return { status: 'failed', summary: route.summary };
     }
 
     const releaseSlot = this.acquireSlot();
     if (!releaseSlot) {
+      const limit = this.maxConcurrentTasks;
       const busyText = scheduled
-        ? `定时任务「${scheduleName ?? cardTitle}」已跳过：当前已有 4 个任务正在执行。`
-        : '当前已有 4 个任务正在执行，请稍后重新发送。';
-      await delivery.sendText(busyText).catch(() => {});
+        ? `定时任务「${scheduleName ?? cardTitle}」已跳过：当前已有 ${limit} 个任务正在执行。`
+        : `当前已有 ${limit} 个任务正在执行，请稍后重新发送。`;
+      await delivery.sendText(busyText).catch(err => this.logReplyFailure(`bot=${botId}`, 'busy', err));
       return { status: 'skipped', summary: '达到并发上限' };
     }
 
@@ -305,7 +310,7 @@ export class Team {
       initialDetail: presentation.initialDetail,
       useCard,
       fallbackOnCardError: presentation.fallbackOnCardError,
-      progressIntervalMs: 1_000,
+      progressIntervalMs: this.config.progressIntervalMs ?? 3_000,
       delivery,
     });
 
@@ -358,12 +363,12 @@ export class Team {
       console.error(`[任务 ${taskId}] 处理失败 bot=${botId} stage=${stage} ${failureDetails(error)}`);
       if (stage === 'news_cli' || (botId === 'news-assistant' && stage === 'member_cli')) {
         const msg = error instanceof Error && error.message === 'AI 调用超时' ? '检索超时，请稍后重试。' : '检索失败，请检查 Claude 检索配置或稍后重试。';
-        await finish(msg).catch(() => {});
+        await finish(msg).catch(err => this.logReplyFailure(`task=${taskId}`, 'news_cli_error', err));
         return { status: 'failed', summary: msg };
       }
       if (search && (stage === 'member_cli' || stage === 'ceo_cli' || stage === 'action_validation')) {
         const msg = stage === 'ceo_cli' ? '汇总失败，请稍后重试。' : '股票分析失败，请稍后重试。';
-        await incomplete(msg).catch(() => {});
+        await incomplete(msg).catch(err => this.logReplyFailure(`task=${taskId}`, 'incomplete_error', err));
         return { status: 'failed', summary: msg };
       }
       const detail = scheduled
@@ -398,12 +403,20 @@ export class Team {
     return this.sessions.handleCancelAction(botId, action);
   }
 
+  private get maxConcurrentTasks(): number {
+    return this.config.maxConcurrentTasks ?? 4;
+  }
+
+  private logReplyFailure(scope: string, stage: string, error: unknown): void {
+    console.warn(`[飞书] ${scope} stage=${stage} 回复发送失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+  }
+
   private ownerOpenIdFor(botId: string): string | undefined {
     return this.bots.get(botId)?.ownerOpenId ?? this.config.ownerOpenId;
   }
 
   private acquireSlot(): (() => void) | undefined {
-    if (this.active >= 4) return undefined;
+    if (this.active >= this.maxConcurrentTasks) return undefined;
     this.active++;
     let released = false;
     return () => {
