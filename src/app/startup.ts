@@ -3,13 +3,20 @@ import type { FeishuBot, OnCardAction, OnMessage } from '../im/feishu.js';
 import { Team, type RunAi } from '../core/team.js';
 
 type Connect = (appId: string, appSecret: string, handler: OnMessage, onCardAction?: OnCardAction) => Promise<FeishuBot>;
-export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void }> {
+export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void; shutdown(timeoutMs?: number): Promise<void> }> {
   const bots = new Map<string, FeishuBot>();
   let accepting = false;
+  let shutdownPromise: Promise<void> | undefined;
   const close = () => {
     accepting = false;
     team.stopScheduler();
-    for (const bot of bots.values()) bot.close();
+    for (const [botId, bot] of bots.entries()) {
+      try {
+        bot.close();
+      } catch (error) {
+        console.warn(`[飞书] 关闭机器人 bot=${botId} 失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      }
+    }
     bots.clear();
   };
   const team = new Team(config, runAi, async (botId, messageId, text) => {
@@ -61,7 +68,15 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
     }
     accepting = true;
     await team.startScheduler();
-    return { close };
+    const shutdown = (timeoutMs = 2_000): Promise<void> => {
+      if (shutdownPromise) return shutdownPromise;
+      accepting = false;
+      shutdownPromise = team.shutdown(timeoutMs).finally(() => {
+        close();
+      });
+      return shutdownPromise;
+    };
+    return { close, shutdown };
   } catch {
     close();
     throw new Error(`机器人 ${startingId} 启动失败，请检查工作目录、网络、应用凭证、机器人能力和长连接配置。暂不使用的机器人请在 bots.json 中设置 enabled=false。`);

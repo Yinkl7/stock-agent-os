@@ -1,7 +1,7 @@
 import type { AkResult, Stock, StockDataClient } from '../market/types.js';
 import { selectNotices } from './candidates.js';
 import { stockChoices } from '../market/stock-data.js';
-import type { AnnouncementReader, AnnouncementReadResult } from './reader.js';
+import type { AnnouncementReaderPort, AnnouncementReadResult } from './reader.js';
 import { AnnouncementReadError, type AnnouncementArticle, type AnnouncementQuery } from './types.js';
 import { articleEntry, candidateFailure, invalidNotice, progressCounts, queryHeader, unreadableNotice } from './render.js';
 
@@ -52,7 +52,7 @@ function readFailureSummary(error: unknown): string {
 export async function collectAnnouncements(
   query: AnnouncementQuery,
   client: StockDataClient,
-  reader: AnnouncementReader,
+  reader: AnnouncementReaderPort,
   summarize: AnnouncementSummarizer,
   signal?: AbortSignal,
   progress?: (detail: string) => void,
@@ -253,7 +253,7 @@ export async function collectAnnouncements(
 export async function answerAnnouncements(
   query: AnnouncementQuery,
   client: StockDataClient,
-  reader: AnnouncementReader,
+  reader: AnnouncementReaderPort,
   summarize: AnnouncementSummarizer,
   signal?: AbortSignal,
   progress?: (detail: string) => void,

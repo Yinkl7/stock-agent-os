@@ -4,7 +4,7 @@ import type { BotConfig, Config } from '../app/config.js';
 import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
 import type { IncomingMessage } from '../im/messages.js';
-import { AnnouncementReader } from './announcements/index.js';
+import { AnnouncementReader, type AnnouncementReaderPort } from './announcements/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { AkTools } from './market/aktools.js';
 import type { Stock, StockDataClient } from './market/types.js';
@@ -54,7 +54,7 @@ export class Team {
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: ScheduleRunner;
   private readonly stockData: StockDataClient;
-  private readonly announcementReader: AnnouncementReader;
+  private readonly announcementReader: AnnouncementReaderPort;
 
   constructor(
     private readonly config: Config,
@@ -62,7 +62,7 @@ export class Team {
     private readonly reply: Reply,
     private readonly cards?: TaskCardPorts,
     stockData?: StockDataClient,
-    announcementReader?: AnnouncementReader,
+    announcementReader?: AnnouncementReaderPort,
   ) {
     this.bots = new Map(config.bots.filter(bot => bot.enabled).map(bot => [bot.id, bot]));
     this.stockData = stockData ?? new AkTools();
@@ -78,6 +78,11 @@ export class Team {
 
   stopScheduler(): void {
     this.scheduler.stop();
+  }
+
+  async shutdown(timeoutMs = 2_000): Promise<void> {
+    this.stopScheduler();
+    await this.sessions.abortAllForShutdown(timeoutMs);
   }
 
   async handle(botId: string, message: IncomingMessage): Promise<void> {

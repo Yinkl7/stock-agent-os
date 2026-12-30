@@ -1,5 +1,5 @@
 export { AnnouncementReadError, type AnnouncementArticle, type AnnouncementQuery } from './types.js';
-export { AnnouncementReader } from './reader.js';
+export { AnnouncementReader, type AnnouncementReaderOptions, type AnnouncementReaderPort, type AnnouncementReadResult } from './reader.js';
 export {
   answerAnnouncements,
   collectAnnouncements,

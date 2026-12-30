@@ -1,6 +1,7 @@
+import { AnnouncementReader } from '../announcements/reader.js';
 import type { AnnouncementArticle } from '../announcements/types.js';
 import type { Notice } from '../market/types.js';
-import { raceWithAbort } from '../utils/abort.js';
+import { SingleFlightTtlCache } from '../utils/single-flight-cache.js';
 
 export interface NoticeBodyReader {
   read(input: unknown, expectedCode: string, signal?: AbortSignal): Promise<AnnouncementArticle>;
@@ -27,34 +28,14 @@ const BODY_CACHE_TTL_MS = 5 * 60_000;
 const MAX_BODY_CACHE_ENTRIES = 100;
 const MAX_EXCERPT_CHARS = 2_400;
 
-interface CachedNoticeBody {
-  fetchedAtMs: number;
-  body: string;
-}
-
-interface InFlightBodyEntry {
-  promise: Promise<string>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
 export class NoticeBodyCache {
-  private readonly cache = new Map<string, CachedNoticeBody>();
-  private readonly inFlight = new Map<string, InFlightBodyEntry>();
+  private readonly cache = new SingleFlightTtlCache<string>({
+    ttlMs: BODY_CACHE_TTL_MS,
+    maxEntries: MAX_BODY_CACHE_ENTRIES,
+  });
 
   clear(): void {
     this.cache.clear();
-  }
-
-  private store(key: string, fetchedAtMs: number, body: string): void {
-    if (this.cache.has(key)) this.cache.delete(key);
-    while (this.cache.size >= MAX_BODY_CACHE_ENTRIES) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest === undefined) break;
-      this.cache.delete(oldest);
-    }
-    this.cache.set(key, { fetchedAtMs, body });
   }
 
   async getOrFetch(
@@ -65,53 +46,16 @@ export class NoticeBodyCache {
     now: () => number,
     signal: AbortSignal,
   ): Promise<string> {
-    signal.throwIfAborted();
-    const cacheKey = `${code}:${notice.网址}`;
-    const cached = this.cache.get(cacheKey);
-    if (cached && now() - cached.fetchedAtMs < BODY_CACHE_TTL_MS) {
-      return cached.body;
-    }
-    if (cached) this.cache.delete(cacheKey);
-
-    let entry = this.inFlight.get(cacheKey);
-    if (!entry || entry.controller.signal.aborted) {
-      const controller = new AbortController();
-      const newEntry: InFlightBodyEntry = {
-        promise: undefined as unknown as Promise<string>,
-        controller,
-        waiters: 0,
-        settled: false,
-      };
-      const readSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(perNoticeTimeoutMs)]);
-      const promise = reader.read(notice, code, readSignal)
-        .then(article => {
-          this.store(cacheKey, now(), article.body);
-          return article.body;
-        })
-        .finally(() => {
-          newEntry.settled = true;
-          if (this.inFlight.get(cacheKey) === newEntry) {
-            this.inFlight.delete(cacheKey);
-          }
-        });
-      promise.catch(() => {});
-      newEntry.promise = promise;
-      this.inFlight.set(cacheKey, newEntry);
-      entry = newEntry;
-    }
-
-    entry.waiters++;
-    try {
-      return await raceWithAbort(entry.promise, signal);
-    } finally {
-      entry.waiters--;
-      if (entry.waiters === 0 && !entry.settled) {
-        entry.controller.abort();
-        if (this.inFlight.get(cacheKey) === entry) {
-          this.inFlight.delete(cacheKey);
-        }
-      }
-    }
+    return this.cache.getOrLoad({
+      key: `${code}:${notice.网址}:${notice.公告日期}:${notice.公告标题}`,
+      nowMs: now,
+      signal,
+      fetcher: async fetchSignal => {
+        const readSignal = AbortSignal.any([fetchSignal, AbortSignal.timeout(perNoticeTimeoutMs)]);
+        const article = await reader.read(notice, code, readSignal);
+        return article.body;
+      },
+    });
   }
 }
 
@@ -212,6 +156,7 @@ export async function deepReadNotices(params: {
   const total = indicesToRead.length;
   onProgress?.(0, total);
   const workerCount = Math.max(1, Math.min(concurrency, total));
+  const useReaderCacheDirectly = params.cache === undefined && reader instanceof AnnouncementReader;
   const workers = Array.from({ length: workerCount }, async () => {
     while (cursor < indicesToRead.length) {
       signal.throwIfAborted();
@@ -219,7 +164,9 @@ export async function deepReadNotices(params: {
       const notice = notices[targetIdx]!;
       const item = results[targetIdx]!;
       try {
-        const body = await cache.getOrFetch(code, notice, reader, perNoticeTimeoutMs, now, signal);
+        const body = useReaderCacheDirectly
+          ? (await reader.read(notice, code, AbortSignal.any([signal, AbortSignal.timeout(perNoticeTimeoutMs)]))).body
+          : await cache.getOrFetch(code, notice, reader, perNoticeTimeoutMs, now, signal);
         item.readMode = 'full_text';
         item.excerpt = compactBodyExcerpt(body);
       } catch (error) {

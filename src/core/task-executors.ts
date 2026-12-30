@@ -3,7 +3,7 @@ import type { BotConfig, Config } from '../app/config.js';
 import { buildStockDataCard } from '../im/card.js';
 import { runStockAnalysis } from './analysis/index.js';
 import {
-  AnnouncementReader,
+  type AnnouncementReaderPort,
   answerAnnouncements,
   runWatchlistAnnouncements,
   summarizeAnnouncement,
@@ -37,7 +37,7 @@ export interface TaskExecutionContext {
   session: TaskSession;
   stocks: StockModule;
   stockData: StockDataClient;
-  announcementReader: AnnouncementReader;
+  announcementReader: AnnouncementReaderPort;
   runAi: RunAi;
   finish: (answer: string, candidates?: Stock[]) => Promise<void>;
   setStage: (stage: string) => void;

@@ -19,6 +19,30 @@ function logDeliveryFailure(stage: string, error: unknown): void {
   console.warn(`[飞书] ${stage} 发送失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
 }
 
+async function enqueueCardUpdate(
+  state: ActiveTaskState,
+  status: 'running' | 'success' | 'failed' | 'cancelled',
+  detail: string,
+  answer?: string,
+  quickAddStocks?: StockCardEntry[],
+): Promise<void> {
+  if (!state.cardMessageId || !state.delivery.updateCard) return;
+  if (status === 'running' && (state.terminal || state.controller.signal.aborted)) return;
+  state.detail = detail;
+  const card = buildTaskCard({
+    title: state.cardTitle,
+    status,
+    detail,
+    answer,
+    taskId: state.taskId,
+    durationMs: Date.now() - state.startedAt,
+    quickAddStocks,
+  });
+  const update = state.cardUpdateQueue.then(() => state.delivery.updateCard!(state.cardMessageId!, card));
+  state.cardUpdateQueue = update.catch(() => {});
+  await update;
+}
+
 export function failureDetails(error: unknown): string {
   if (!(error instanceof Error)) return 'failure_code=unknown';
   if (error.message.startsWith('无法启动 ')) return 'failure_code=cli_spawn_failed';
@@ -59,6 +83,7 @@ interface ActiveTaskState {
   terminal: boolean;
   detail: string;
   cardUpdateQueue: Promise<void>;
+  startCardPromise?: Promise<void>;
   progressTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -67,7 +92,7 @@ export class TaskSession {
     private readonly state: ActiveTaskState,
     private readonly registry: Map<string, ActiveTaskState>,
   ) {
-    if (state.useCard) registry.set(state.taskId, state);
+    registry.set(state.taskId, state);
   }
 
   get signal(): AbortSignal {
@@ -78,21 +103,39 @@ export class TaskSession {
     this.state.detail = detail.length > 4000 ? splitMarkdownAnswer(detail)[0]! : detail;
   }
 
-  async startProgressCard(): Promise<void> {
-    if (!this.state.useCard || !this.state.delivery.sendCard) return;
-    try {
-      this.state.cardMessageId = await this.state.delivery.sendCard(buildTaskCard({
-        title: this.state.cardTitle,
-        status: 'running',
-        detail: this.state.detail,
-        taskId: this.state.taskId,
-      }));
-      this.scheduleProgressUpdate();
-    } catch (error) {
-      if (!this.state.fallbackOnCardError) throw error;
-      console.warn('[飞书] 进度卡片发送失败，改用文字回复');
-      await this.state.delivery.sendText(this.state.detail);
-    }
+  startProgressCard(): Promise<void> {
+    if (!this.state.useCard || !this.state.delivery.sendCard) return Promise.resolve();
+    if (this.state.terminal || this.state.controller.signal.aborted) return Promise.resolve();
+    const run = (async () => {
+      try {
+        this.state.cardMessageId = await this.state.delivery.sendCard!(buildTaskCard({
+          title: this.state.cardTitle,
+          status: 'running',
+          detail: this.state.detail,
+          taskId: this.state.taskId,
+        }));
+        if (this.state.terminal || this.state.controller.signal.aborted) {
+          const cancelDetail = this.state.terminal ? (this.state.detail || '任务已终止') : '任务已终止';
+          this.state.terminal = true;
+          await enqueueCardUpdate(this.state, 'cancelled', cancelDetail)
+            .catch(err => logDeliveryFailure('cancelled_card_update', err));
+          return;
+        }
+        this.scheduleProgressUpdate();
+      } catch (error) {
+        if (this.state.terminal || this.state.controller.signal.aborted) return;
+        if (!this.state.fallbackOnCardError) throw error;
+        console.warn('[飞书] 进度卡片发送失败，改用文字回复');
+        await this.state.delivery.sendText(this.state.detail);
+      }
+    })();
+    const tracked = run.finally(() => {
+      if (this.state.startCardPromise === tracked) {
+        this.state.startCardPromise = undefined;
+      }
+    });
+    this.state.startCardPromise = tracked;
+    return run;
   }
 
   updateProgress(progress: string): Promise<void> {
@@ -239,6 +282,7 @@ export class TaskSession {
   }
 
   async fail(textDetail: string, cardDetail: string): Promise<void> {
+    if (this.state.terminal) return;
     this.state.terminal = true;
     this.clearProgressTimer();
     if (this.state.useCard) {
@@ -266,20 +310,7 @@ export class TaskSession {
     answer?: string,
     quickAddStocks?: StockCardEntry[],
   ): Promise<void> {
-    if (!this.state.cardMessageId || !this.state.delivery.updateCard) return;
-    this.state.detail = detail;
-    const card = buildTaskCard({
-      title: this.state.cardTitle,
-      status,
-      detail,
-      answer,
-      taskId: this.state.taskId,
-      durationMs: Date.now() - this.state.startedAt,
-      quickAddStocks,
-    });
-    const update = this.state.cardUpdateQueue.then(() => this.state.delivery.updateCard!(this.state.cardMessageId!, card));
-    this.state.cardUpdateQueue = update.catch(() => {});
-    await update;
+    await enqueueCardUpdate(this.state, status, detail, answer, quickAddStocks);
   }
 
   private scheduleProgressUpdate(): void {
@@ -344,12 +375,53 @@ export class TaskSessionManager {
   handleCancelAction(botId: string, action: CardAction): CardActionResponse | undefined {
     if (action.value.action !== 'cancel_task' || typeof action.value.taskId !== 'string') return undefined;
     const task = this.activeTasks.get(action.value.taskId);
-    if (!task || task.terminal) return { toast: { type: 'warning', content: '任务已结束或不存在。' } };
+    if (!task || task.terminal || !task.useCard) return { toast: { type: 'warning', content: '任务已结束或不存在。' } };
     if (task.botId !== botId || task.cardMessageId !== action.messageId || task.requesterOpenId !== action.operatorOpenId) {
       return { toast: { type: 'error', content: '只有任务发起人可以终止此任务。' } };
     }
     if (task.controller.signal.aborted) return { toast: { type: 'info', content: '终止指令已发送，请稍候。' } };
     task.controller.abort();
     return { toast: { type: 'success', content: '已发送终止指令。' } };
+  }
+
+  /**
+   * Aborts all in-flight tasks during service shutdown and best-effort updates active cards to cancelled
+   * within the given deadline so users are not left staring at stuck "running" cards.
+   */
+  async abortAllForShutdown(timeoutMs = 2_000): Promise<void> {
+    const updates: Array<Promise<void>> = [];
+    for (const task of [...this.activeTasks.values()]) {
+      if (task.progressTimer) {
+        clearTimeout(task.progressTimer);
+        task.progressTimer = undefined;
+      }
+      const wasTerminal = task.terminal;
+      task.terminal = true;
+      task.controller.abort();
+      if (!wasTerminal) {
+        task.detail = '服务正在关闭，任务已终止';
+        if (task.useCard) {
+          if (task.cardMessageId && task.delivery.updateCard) {
+            updates.push(
+              enqueueCardUpdate(task, 'cancelled', task.detail)
+                .catch(err => logDeliveryFailure('shutdown_cancelled_card_update', err)),
+            );
+          } else if (task.startCardPromise) {
+            updates.push(task.startCardPromise.catch(() => {}));
+          }
+        }
+      }
+    }
+    if (updates.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(updates),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
 }

@@ -1,6 +1,6 @@
 import type { BotConfig } from '../../app/config.js';
 import { A_SHARE_CODE_PATTERN } from '../analysis/index.js';
-import type { AnnouncementReader } from '../announcements/index.js';
+import type { AnnouncementReaderPort } from '../announcements/index.js';
 import type { Stock, StockDataClient } from '../market/types.js';
 import { formatLocalDateTime } from '../utils/date.js';
 import type {
@@ -32,7 +32,7 @@ export interface MemberExecutionInput {
   botOwnerOpenId: string | undefined;
   enforceOwner: boolean;
   stockData: StockDataClient;
-  announcementReader: AnnouncementReader;
+  announcementReader: AnnouncementReaderPort;
   stockStore: StockListStore;
   runAi: RunAi;
   reportDir: string;

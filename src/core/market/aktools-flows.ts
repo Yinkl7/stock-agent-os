@@ -1,4 +1,4 @@
-import { raceWithAbort } from '../utils/abort.js';
+import { SingleFlightTtlCache } from '../utils/single-flight-cache.js';
 import { AkHttp } from './aktools-http.js';
 import { AkError, type DailyStockFlow, type RawRow } from './types.js';
 
@@ -79,13 +79,7 @@ export function parseThsFlowRow(row: RawRow): DailyStockFlow | undefined {
   };
 }
 
-interface DailyFlowSnapshot {
-  port: number;
-  fetchedAt: number;
-  flows: DailyStockFlow[];
-}
-
-async function fetchDailyFlows(rows: RawRow[]): Promise<DailyStockFlow[]> {
+function parseDailyFlows(rows: RawRow[]): DailyStockFlow[] {
   const flows: DailyStockFlow[] = [];
   for (const row of rows) {
     const parsed = parseThsFlowRow(row);
@@ -104,18 +98,12 @@ export type ReadDailyFlowRows = (
   signal?: AbortSignal,
 ) => Promise<RawRow[]>;
 
-interface InFlightDailyFlowEntry {
-  port: number;
-  promise: Promise<DailyStockFlow[]>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
 export class AkDailyFlowCache {
   private static readonly FLOW_TTL_MS = 60_000;
-  private cache?: DailyFlowSnapshot;
-  private inFlight?: InFlightDailyFlowEntry;
+  private readonly cache = new SingleFlightTtlCache<DailyStockFlow[]>({
+    ttlMs: AkDailyFlowCache.FLOW_TTL_MS,
+    maxEntries: 16,
+  });
 
   constructor(
     private readonly readRows: ReadDailyFlowRows = (port, timeoutMs, cooldown, signal) =>
@@ -129,48 +117,14 @@ export class AkDailyFlowCache {
     cooldown: Map<string, number>,
     signal?: AbortSignal,
   ): Promise<DailyStockFlow[]> {
-    signal?.throwIfAborted();
-    const nowMs = now().getTime();
-    if (this.cache && this.cache.port === port && nowMs - this.cache.fetchedAt < AkDailyFlowCache.FLOW_TTL_MS) {
-      return this.cache.flows;
-    }
-    if (!this.inFlight || this.inFlight.port !== port || this.inFlight.controller.signal.aborted) {
-      const controller = new AbortController();
-      const entry: InFlightDailyFlowEntry = {
-        port,
-        promise: undefined as unknown as Promise<DailyStockFlow[]>,
-        controller,
-        waiters: 0,
-        settled: false,
-      };
-      const promise = this.readRows(port, timeoutMs, cooldown, controller.signal)
-        .then(rows => fetchDailyFlows(rows))
-        .then(flows => {
-          this.cache = { port, fetchedAt: now().getTime(), flows };
-          return flows;
-        })
-        .finally(() => {
-          entry.settled = true;
-          if (this.inFlight === entry) {
-            this.inFlight = undefined;
-          }
-        });
-      promise.catch(() => {});
-      entry.promise = promise;
-      this.inFlight = entry;
-    }
-    const entry = this.inFlight;
-    entry.waiters++;
-    try {
-      return await raceWithAbort(entry.promise, signal);
-    } finally {
-      entry.waiters--;
-      if (entry.waiters === 0 && !entry.settled) {
-        entry.controller.abort();
-        if (this.inFlight === entry) {
-          this.inFlight = undefined;
-        }
-      }
-    }
+    return this.cache.getOrLoad({
+      key: String(port),
+      nowMs: () => now().getTime(),
+      signal,
+      fetcher: async fetchSignal => {
+        const rows = await this.readRows(port, timeoutMs, cooldown, fetchSignal);
+        return parseDailyFlows(rows);
+      },
+    });
   }
 }

@@ -1,5 +1,6 @@
-import { delayAbortable, raceWithAbort } from '../utils/abort.js';
+import { delayAbortable } from '../utils/abort.js';
 import { runWithConcurrency } from '../utils/concurrency.js';
+import { SingleFlightTtlCache } from '../utils/single-flight-cache.js';
 import { AkHttp } from './aktools-http.js';
 import {
   marketPrefix,
@@ -74,19 +75,6 @@ function formatErrorReason(error: unknown): string {
   return error instanceof Error ? error.message : '未知错误';
 }
 
-interface AnalysisCacheEntry {
-  fetchedAtMs: number;
-  snapshot: StockAnalysisSnapshot;
-}
-
-interface InFlightAnalysisEntry {
-  key: string;
-  promise: Promise<StockAnalysisSnapshot>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
 const ANALYSIS_FETCH_CONCURRENCY = 3;
 
 function isTransientAnalysisError(error: unknown, signal?: AbortSignal): boolean {
@@ -121,8 +109,11 @@ async function readWithRetry(fn: () => Promise<RawRow[]>, signal?: AbortSignal):
 export class AkStockAnalysisCache {
   private static readonly CACHE_TTL_MS = 5 * 60_000;
   private static readonly MAX_CACHE_ENTRIES = 50;
-  private readonly cache = new Map<string, AnalysisCacheEntry>();
-  private readonly inFlight = new Map<string, InFlightAnalysisEntry>();
+  private readonly cache = new SingleFlightTtlCache<StockAnalysisSnapshot>({
+    ttlMs: AkStockAnalysisCache.CACHE_TTL_MS,
+    maxEntries: AkStockAnalysisCache.MAX_CACHE_ENTRIES,
+    shouldCache: hasCacheableSection,
+  });
 
   constructor(private readonly readEndpoint?: ReadAnalysisEndpoint) {}
 
@@ -135,66 +126,12 @@ export class AkStockAnalysisCache {
     cooldown: Map<string, number>,
     signal?: AbortSignal,
   ): Promise<StockAnalysisSnapshot> {
-    signal?.throwIfAborted();
-    const key = `${port}:${code}`;
-    const nowMs = now().getTime();
-    const cached = this.cache.get(key);
-    if (cached && nowMs - cached.fetchedAtMs < AkStockAnalysisCache.CACHE_TTL_MS) {
-      return cached.snapshot;
-    }
-    if (cached) this.cache.delete(key);
-
-    let entry = this.inFlight.get(key);
-    if (!entry || entry.controller.signal.aborted) {
-      const controller = new AbortController();
-      const newEntry: InFlightAnalysisEntry = {
-        key,
-        promise: undefined as unknown as Promise<StockAnalysisSnapshot>,
-        controller,
-        waiters: 0,
-        settled: false,
-      };
-      const promise = this.fetchSnapshot(code, fallbackName, port, timeoutMs, now, cooldown, controller.signal)
-        .then(snapshot => {
-          if (hasCacheableSection(snapshot)) {
-            this.storeCache(key, now().getTime(), snapshot);
-          }
-          return snapshot;
-        })
-        .finally(() => {
-          newEntry.settled = true;
-          if (this.inFlight.get(key) === newEntry) {
-            this.inFlight.delete(key);
-          }
-        });
-      promise.catch(() => {});
-      newEntry.promise = promise;
-      this.inFlight.set(key, newEntry);
-      entry = newEntry;
-    }
-
-    entry.waiters++;
-    try {
-      return await raceWithAbort(entry.promise, signal);
-    } finally {
-      entry.waiters--;
-      if (entry.waiters === 0 && !entry.settled) {
-        entry.controller.abort();
-        if (this.inFlight.get(key) === entry) {
-          this.inFlight.delete(key);
-        }
-      }
-    }
-  }
-
-  private storeCache(key: string, fetchedAtMs: number, snapshot: StockAnalysisSnapshot): void {
-    if (this.cache.has(key)) this.cache.delete(key);
-    while (this.cache.size >= AkStockAnalysisCache.MAX_CACHE_ENTRIES) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.cache.delete(oldestKey);
-    }
-    this.cache.set(key, { fetchedAtMs, snapshot });
+    return this.cache.getOrLoad({
+      key: `${port}:${code}`,
+      nowMs: () => now().getTime(),
+      signal,
+      fetcher: fetchSignal => this.fetchSnapshot(code, fallbackName, port, timeoutMs, now, cooldown, fetchSignal),
+    });
   }
 
   private async fetchSnapshot(

@@ -19,11 +19,25 @@ async function main(): Promise<void> {
     return;
   }
   const controller = new AbortController();
-  let service: { close(): void } | undefined;
+  let service: { close(): void; shutdown(timeoutMs?: number): Promise<void> } | undefined;
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     controller.abort();
-    service?.close();
-    console.info('[退出] 已停止接收消息并取消 AI 子进程');
+    const pending = service?.shutdown(2_000);
+    if (pending) {
+      void pending.then(
+        () => {
+          console.info('[退出] 已停止接收消息、更新进行中卡片并取消 AI 子进程');
+        },
+        error => {
+          console.error('[退出] 停机清理异常:', error instanceof Error ? error.message : '未知错误');
+        },
+      );
+    } else {
+      console.info('[退出] 已停止接收消息并取消 AI 子进程');
+    }
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
@@ -35,7 +49,7 @@ async function main(): Promise<void> {
     service = await startTeam(config, startFeishuBot,
       createRunner(config.cliTimeoutMs, credentialNames, controller.signal),
       async workspace => { await mkdir(workspace, { recursive: true }); });
-    if (controller.signal.aborted) service.close();
+    if (controller.signal.aborted) await service.shutdown(2_000);
     else console.info(`[启动完成] 已连接 ${config.bots.length} 个机器人。按 Ctrl+C 退出。`);
   } catch (error) {
     controller.abort();

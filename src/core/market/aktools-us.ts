@@ -1,5 +1,5 @@
-import { raceWithAbort } from '../utils/abort.js';
 import { runWithConcurrency } from '../utils/concurrency.js';
+import { SingleFlightTtlCache } from '../utils/single-flight-cache.js';
 import { AkHttp } from './aktools-http.js';
 import { AkError, type RawRow, type UsDailyQuote, type UsMarketSnapshot } from './types.js';
 
@@ -106,21 +106,6 @@ async function readWithRetry(run: () => Promise<RawRow[]>, signal?: AbortSignal)
   }
 }
 
-interface UsSnapshotCacheEntry {
-  key: string;
-  fetchedAtMs: number;
-  snapshot: UsMarketSnapshot;
-}
-
-interface InFlightEntry {
-  key: string;
-  promise: Promise<UsMarketSnapshot>;
-  listeners: Set<(done: number, total: number) => void>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
 function hasAnyUsQuote(snapshot: UsMarketSnapshot): boolean {
   return Object.values(snapshot.indices).some(q => q !== undefined)
     || snapshot.sox !== undefined
@@ -129,8 +114,11 @@ function hasAnyUsQuote(snapshot: UsMarketSnapshot): boolean {
 
 export class AkUsMarketCache {
   private static readonly CACHE_TTL_MS = 60_000;
-  private cache?: UsSnapshotCacheEntry;
-  private inFlight?: InFlightEntry;
+  private readonly cache = new SingleFlightTtlCache<UsMarketSnapshot, readonly [number, number]>({
+    ttlMs: AkUsMarketCache.CACHE_TTL_MS,
+    maxEntries: 16,
+    shouldCache: hasAnyUsQuote,
+  });
 
   constructor(private readonly readEndpoint?: ReadUsEndpoint) {}
 
@@ -143,27 +131,20 @@ export class AkUsMarketCache {
     signal?: AbortSignal,
     onProgress?: (done: number, total: number) => void,
   ): Promise<UsMarketSnapshot> {
-    signal?.throwIfAborted();
     const normalizedSymbols = [...new Set(symbols.map(s => s.trim()).filter(Boolean))].sort();
     const key = `${port}:${normalizedSymbols.join(',')}`;
-    const nowMs = now().getTime();
-    if (this.cache && this.cache.key === key && nowMs - this.cache.fetchedAtMs < AkUsMarketCache.CACHE_TTL_MS) {
-      return this.cache.snapshot;
-    }
 
-    if (!this.inFlight || this.inFlight.key !== key || this.inFlight.controller.signal.aborted) {
-      const listeners = new Set<(done: number, total: number) => void>();
-      const controller = new AbortController();
-      const notify = (done: number, total: number) => {
-        for (const listener of listeners) listener(done, total);
-      };
-
-      const fetchSnapshot = async (): Promise<UsMarketSnapshot> => {
+    return this.cache.getOrLoad({
+      key,
+      nowMs: () => now().getTime(),
+      signal,
+      onProgress: onProgress ? ([done, total]) => onProgress(done, total) : undefined,
+      fetcher: async (fetchSignal, emitProgress) => {
         let reader: ReadUsEndpoint;
         if (this.readEndpoint) {
           reader = this.readEndpoint;
         } else {
-          const sharedHttp = new AkHttp(port, Math.max(timeoutMs, 30_000), controller.signal, cooldown);
+          const sharedHttp = new AkHttp(port, Math.max(timeoutMs, 30_000), fetchSignal, cooldown);
           await sharedHttp.probeInterface('index_us_daily_sina', 2_000);
           reader = (name, params) => sharedHttp.read(name, params);
         }
@@ -175,74 +156,39 @@ export class AkUsMarketCache {
         const tasks: Array<() => Promise<void>> = [
           ...US_INDEX_SYMBOLS.map(symbol => async () => {
             const rows = await readWithRetry(
-              () => reader('index_us_daily_sina', { symbol }, port, timeoutMs, cooldown, controller.signal),
-              controller.signal,
+              () => reader('index_us_daily_sina', { symbol }, port, timeoutMs, cooldown, fetchSignal),
+              fetchSignal,
             );
             indices[symbol] = rows ? parseSinaDailyQuote(symbol, rows) : undefined;
           }),
           async () => {
             const rows = await readWithRetry(
-              () => reader('index_us_sox_em', {}, port, timeoutMs, cooldown, controller.signal),
-              controller.signal,
+              () => reader('index_us_sox_em', {}, port, timeoutMs, cooldown, fetchSignal),
+              fetchSignal,
             );
             sox = rows ? parseSoxQuote(rows) : undefined;
           },
           ...normalizedSymbols.map(symbol => async () => {
             const rows = await readWithRetry(
-              () => reader('stock_us_hist_sina', { symbol, period: 'daily', adjust: '' }, port, timeoutMs, cooldown, controller.signal),
-              controller.signal,
+              () => reader('stock_us_hist_sina', { symbol, period: 'daily', adjust: '' }, port, timeoutMs, cooldown, fetchSignal),
+              fetchSignal,
             );
             quotes[symbol] = rows ? parseSinaDailyQuote(symbol, rows) : undefined;
           }),
         ];
 
-        await runWithConcurrency(tasks, US_FETCH_CONCURRENCY, { onDone: notify, signal: controller.signal });
-        controller.signal.throwIfAborted();
-        const snapshot: UsMarketSnapshot = {
+        await runWithConcurrency(tasks, US_FETCH_CONCURRENCY, {
+          onDone: (done, total) => emitProgress([done, total]),
+          signal: fetchSignal,
+        });
+        fetchSignal.throwIfAborted();
+        return {
           fetchedAt: now().toISOString(),
           indices,
           ...(sox ? { sox } : {}),
           quotes,
         };
-        if (hasAnyUsQuote(snapshot)) {
-          this.cache = { key, fetchedAtMs: now().getTime(), snapshot };
-        }
-        return snapshot;
-      };
-
-      const entry: InFlightEntry = {
-        key,
-        promise: undefined as unknown as Promise<UsMarketSnapshot>,
-        listeners,
-        controller,
-        waiters: 0,
-        settled: false,
-      };
-      const promise = fetchSnapshot().finally(() => {
-        entry.settled = true;
-        if (this.inFlight?.promise === promise) {
-          this.inFlight = undefined;
-        }
-      });
-      promise.catch(() => {});
-      entry.promise = promise;
-      this.inFlight = entry;
-    }
-
-    const entry = this.inFlight;
-    entry.waiters++;
-    if (onProgress) entry.listeners.add(onProgress);
-    try {
-      return await raceWithAbort(entry.promise, signal);
-    } finally {
-      if (onProgress) entry.listeners.delete(onProgress);
-      entry.waiters--;
-      if (entry.waiters === 0 && !entry.settled) {
-        entry.controller.abort();
-        if (this.inFlight === entry) {
-          this.inFlight = undefined;
-        }
-      }
-    }
+      },
+    });
   }
 }
