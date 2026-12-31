@@ -68,3 +68,16 @@ export function formatNewYorkDateTime(now: number): { nyDate: string; nyTimeText
     nyTimeText: `${nyDate} ${hour}:${minute}（${weekday}）`,
   };
 }
+
+/** Format an uptime duration in milliseconds into a concise Chinese label. */
+export function formatUptime(uptimeMs: number): string {
+  const totalSec = Math.max(0, Math.floor(uptimeMs / 1000));
+  const days = Math.floor(totalSec / 86_400);
+  const hours = Math.floor((totalSec % 86_400) / 3_600);
+  const minutes = Math.floor((totalSec % 3_600) / 60);
+  const seconds = totalSec % 60;
+  if (days > 0) return `${days}天${hours}小时`;
+  if (hours > 0) return `${hours}小时${minutes}分`;
+  if (minutes > 0) return `${minutes}分${seconds}秒`;
+  return `${seconds}秒`;
+}

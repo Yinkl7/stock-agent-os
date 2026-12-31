@@ -5,6 +5,7 @@ import { Team, type RunAi } from '../core/team.js';
 type Connect = (appId: string, appSecret: string, handler: OnMessage, onCardAction?: OnCardAction) => Promise<FeishuBot>;
 export async function startTeam(config: Config, connect: Connect, runAi: RunAi, prepareWorkspace: (path: string) => Promise<void>): Promise<{ close(): void; shutdown(timeoutMs?: number): Promise<void> }> {
   const bots = new Map<string, FeishuBot>();
+  const connectedMeta = new Map<string, { name: string; connectedAt: number }>();
   let accepting = false;
   let shutdownPromise: Promise<void> | undefined;
   const close = () => {
@@ -18,6 +19,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       }
     }
     bots.clear();
+    connectedMeta.clear();
   };
   const team = new Team(config, runAi, async (botId, messageId, text) => {
     const bot = bots.get(botId);
@@ -54,6 +56,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       if (!bot?.downloadResource) throw new Error('机器人尚未就绪或不支持下载附件');
       return bot.downloadResource(messageId, fileKey, type, maxBytes, signal);
     },
+    getConnectedBots: () => connectedMeta,
   });
   let startingId = '';
   try {
@@ -64,6 +67,7 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
         if (accepting) await team.handle(bot.id, message);
       }, async action => team.handleCardAction(bot.id, action));
       bots.set(bot.id, connection);
+      connectedMeta.set(bot.id, { name: connection.identity.name, connectedAt: Date.now() });
       console.info(`[飞书] bot=${bot.id} 名称=${connection.identity.name} 已连接`);
     }
     accepting = true;

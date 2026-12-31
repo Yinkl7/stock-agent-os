@@ -217,6 +217,14 @@ export interface AkResult {
   httpStatus?: number;
 }
 
+export interface AkToolsHealthSnapshot {
+  ok: boolean;
+  port: number;
+  latencyMs: number;
+  error?: string;
+  activeCooldowns: Array<{ group: string; remainingSec: number }>;
+}
+
 export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
   listStocks?(signal?: AbortSignal): Promise<Stock[]>;
@@ -231,4 +239,5 @@ export interface StockDataClient {
     name?: string,
     signal?: AbortSignal,
   ): Promise<StockAnalysisSnapshot>;
+  checkHealth?(signal?: AbortSignal): Promise<AkToolsHealthSnapshot>;
 }

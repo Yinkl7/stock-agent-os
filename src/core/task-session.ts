@@ -390,8 +390,33 @@ export class TaskSession {
   }
 }
 
+export interface ActiveTaskSummary {
+  taskId: string;
+  botId: string;
+  cardTitle: string;
+  elapsedMs: number;
+  detail: string;
+}
+
 export class TaskSessionManager {
   private readonly activeTasks = new Map<string, ActiveTaskState>();
+
+  listActive(now = Date.now()): ActiveTaskSummary[] {
+    return [...this.activeTasks.values()]
+      .filter(task => !task.terminal)
+      .sort((a, b) => a.startedAt - b.startedAt)
+      .map(task => {
+        const singleLine = task.detail.replace(/[\r\n\t]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+        const detail = singleLine.length > 80 ? `${singleLine.slice(0, 79).trimEnd()}…` : singleLine;
+        return {
+          taskId: task.taskId,
+          botId: task.botId,
+          cardTitle: task.cardTitle,
+          elapsedMs: Math.max(0, now - task.startedAt),
+          detail,
+        };
+      });
+  }
 
   create(params: {
     taskId: string;

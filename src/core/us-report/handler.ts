@@ -37,7 +37,7 @@ const AKTOOLS_US_TIMEOUT_MS = 45_000;
 const MIN_AKTOOLS_COVERAGE_FOR_HYBRID = 10;
 
 const COMMAND_PATTERN = /^\/(?:美股日报|美股简报|美股资讯)(?:\s+(?:一下|今日|今天))?$/u;
-const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票|复盘|美股池)/i;
+const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票|复盘|美股池|状态|status|报告|历史报告|归档|美股周报)/i;
 const NATURAL_PATTERN = /(?:(?:今日|今天|每日|最新|盘后)?美股(?:每日)?(?:日报|简报|资讯日报|盘后日报|板块涨跌日报)|(?:生成|发送|查看|来份|来一份|帮我做个?)\s*(?:今日|今天)?美股(?:日报|简报))/u;
 
 type UsReportBot = Pick<

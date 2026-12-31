@@ -13,7 +13,7 @@ import {
   formatAiDiagnostic,
   isAiFormatError,
 } from '../utils/ai-structured.js';
-import { writeStockAnalysisArchive } from './archive.js';
+import { findPreviousStockAnalysis, writeStockAnalysisArchive } from './archive.js';
 import { deepReadNotices, type AnalyzedNoticeInput, type NoticeBodyReader } from './notices.js';
 import { extractStockAnalysisTargets, findMentionedStocksInText, resolveAnalysisStock } from './parser.js';
 import {
@@ -225,14 +225,17 @@ export async function runStockAnalysis(params: {
   }
   let stock = targetResult.stock;
 
+  const reportDate = formatShanghaiDate(now);
   const stage1Timeout = AbortSignal.timeout(STAGE1_TIMEOUT_MS);
   const stage1Signal = AbortSignal.any([signal, stage1Timeout]);
 
   // 先分批拉取结构化基础数据（限并发 3），再拉最近 10 条公告目录，避免集中打爆本地 AKTools。
-  const [snapshotRes, watchlistRes] = await Promise.allSettled([
+  const [snapshotRes, watchlistRes, prevRes] = await Promise.allSettled([
     stockData.fetchStockAnalysisSnapshot(stock.code, stock.name, stage1Signal),
     stockStore.list(),
+    findPreviousStockAnalysis(reportDir, stock.code, reportDate),
   ]);
+  const previousAnalysis = prevRes.status === 'fulfilled' ? prevRes.value : undefined;
   signal.throwIfAborted();
 
   const snapshot: StockAnalysisSnapshot = snapshotRes.status === 'fulfilled'
@@ -342,7 +345,7 @@ export async function runStockAnalysis(params: {
     defaultCli: 'claude',
     systemPrompt: '你只负责根据程序传入的结构化股票数据与公告原文摘录输出客观研究结论。禁止编造任何未提供的数据与条款，不提供买卖操作建议。',
   };
-  const basePrompt = buildStockAnalysisPrompt(analysisBot, snapshot, analyzedNotices, now);
+  const basePrompt = buildStockAnalysisPrompt(analysisBot, snapshot, analyzedNotices, now, previousAnalysis);
   const invokeAi = async (extraReminder?: string): Promise<StockAnalysisAiOutput> => {
     const prompt = extraReminder ? `${basePrompt}\n\n${extraReminder}` : basePrompt;
     const aiResult = await runAi(analysisBot, prompt, aiSignal, now, goal, {
@@ -377,7 +380,6 @@ export async function runStockAnalysis(params: {
 
   let archiveRelPath: string | undefined;
   try {
-    const reportDate = formatShanghaiDate(now);
     const archiveMarkdown = renderUnifiedAnalysisMarkdown(
       snapshot,
       noticeExtracted.status,
@@ -388,6 +390,7 @@ export async function runStockAnalysis(params: {
         noticeErrorReason: noticeExtracted.errorReason,
         aiErrorReason,
         includeSourceFooter: true,
+        previousAnalysis,
       },
     );
     const archived = await writeStockAnalysisArchive(reportDir, reportDate, stock.code, stock.name, archiveMarkdown);
@@ -407,6 +410,7 @@ export async function runStockAnalysis(params: {
       noticeErrorReason: noticeExtracted.errorReason,
       aiErrorReason,
       archiveRelPath,
+      previousAnalysis,
     },
   );
   const summary = `已完成：${stock.name}（${stock.code}）个股深度分析${ai ? '' : '（AI 研判已降级）'}`;

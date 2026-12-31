@@ -8,6 +8,7 @@ export {
   type TaskCardStatus,
 } from './cards/task.js';
 export { buildScheduleListCard, type ScheduleCardEntry } from './cards/schedule.js';
+export { buildReportDetailCard, buildReportListCard, buildSystemStatusCard } from './cards/ops.js';
 export {
   buildStockDisambiguateCard,
   buildStockImportPreviewCard,

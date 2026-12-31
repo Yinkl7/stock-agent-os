@@ -14,7 +14,19 @@ import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.
 import { AkTools } from './market/aktools.js';
 import type { Stock, StockDataClient } from './market/types.js';
 import { renderNews, type SearchReport } from './news.js';
+import {
+  collectSystemStatus,
+  handleSystemStatusCardAction,
+  handleSystemStatusCommand,
+  isSystemStatusCommand,
+} from './ops/index.js';
 import type { RunAi, TaskExecutionResult } from './protocol.js';
+import {
+  handleReportCardAction,
+  handleReportCommand,
+  isReportCommand,
+  type ReportDirs,
+} from './reports/index.js';
 import { handleScheduleCardAction, handleScheduleCommand } from './schedule/handler.js';
 import { ScheduleRunner } from './schedule/runner.js';
 import { ScheduleStore, type ScheduleItem } from './schedule/store.js';
@@ -48,11 +60,13 @@ export interface ProactiveMessagePorts {
 export interface MediaResourcePorts {
   getMessage?(botId: string, messageId: string): Promise<FetchedMessage | undefined>;
   downloadResource?(botId: string, messageId: string, fileKey: string, type: 'image' | 'file', maxBytes?: number, signal?: AbortSignal): Promise<DownloadedResource>;
+  getConnectedBots?(): ReadonlyMap<string, { name: string; connectedAt: number }>;
 }
 
 export type TaskCardPorts = CardPorts & ProactiveMessagePorts & MediaResourcePorts;
 
 export class Team {
+  private readonly startedAt = Date.now();
   private readonly seen = new Map<string, number>();
   private readonly pendingQuickActions = new Set<string>();
   private active = 0;
@@ -176,6 +190,27 @@ export class Team {
         bots: this.bots,
         store: this.scheduleStore,
         runner: this.scheduler,
+        respond: text => this.reply(botId, message.messageId, text),
+        replyCard,
+      });
+      return;
+    }
+    if (isSystemStatusCommand(message.text)) {
+      await handleSystemStatusCommand({
+        message,
+        ownerOpenId: botOwnerOpenId,
+        collect: () => this.collectStatus(),
+        respond: text => this.reply(botId, message.messageId, text),
+        replyCard,
+      });
+      return;
+    }
+    if (isReportCommand(message.text)) {
+      await handleReportCommand({
+        message,
+        ownerOpenId: botOwnerOpenId,
+        dirs: this.reportDirs(),
+        stockStore: this.stocks.store,
         respond: text => this.reply(botId, message.messageId, text),
         replyCard,
       });
@@ -499,6 +534,21 @@ export class Team {
     });
     if (helpResponse) return helpResponse;
 
+    const statusResponse = await handleSystemStatusCardAction({
+      action,
+      ownerOpenId,
+      collect: () => this.collectStatus(),
+    });
+    if (statusResponse) return statusResponse;
+
+    const reportResponse = await handleReportCardAction({
+      action,
+      ownerOpenId,
+      dirs: this.reportDirs(),
+      stockStore: this.stocks.store,
+    });
+    if (reportResponse) return reportResponse;
+
     const scheduleResponse = await handleScheduleCardAction(action, ownerOpenId, this.scheduleStore, this.scheduler);
     if (scheduleResponse) return scheduleResponse;
 
@@ -625,6 +675,35 @@ export class Team {
 
   private ownerOpenIdFor(botId: string): string | undefined {
     return this.bots.get(botId)?.ownerOpenId ?? this.config.ownerOpenId;
+  }
+
+  private reportDirs(): ReportDirs {
+    return {
+      analysisDir: this.config.stockAnalysisDir ?? resolve('reports/stock-analysis'),
+      compareDir: this.config.stockCompareDir ?? resolve('reports/stock-compare'),
+      reviewDir: this.config.watchlistReviewDir ?? resolve('reports/watchlist-review'),
+      usDailyDir: this.config.usReportDir ?? resolve('reports/us-daily'),
+    };
+  }
+
+  private collectStatus() {
+    const now = Date.now();
+    return collectSystemStatus({
+      now,
+      startedAt: this.startedAt,
+      bots: this.bots,
+      connectedBots: this.cards?.getConnectedBots?.(),
+      ownerOpenIdFor: id => this.ownerOpenIdFor(id),
+      activeCount: this.active,
+      maxConcurrentTasks: this.maxConcurrentTasks,
+      activeTasks: this.sessions.listActive(now),
+      stockData: this.stockData,
+      stockStore: this.stocks.store,
+      usWatchlistStore: this.usWatchlistStore,
+      scheduleStore: this.scheduleStore,
+      scheduler: this.scheduler,
+      reportDirs: this.reportDirs(),
+    });
   }
 
   private async fetchReplyContext(botId: string, parentId: string): Promise<string | undefined> {

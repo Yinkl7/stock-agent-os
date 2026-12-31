@@ -10,7 +10,7 @@ import { code, day, text } from './aktools-fields.js';
 import { AkHttp } from './aktools-http.js';
 import { onLimit, pivot, requireFields, type Read } from './aktools-shared.js';
 import { addNotices, orderedNotices } from './notice-slots.js';
-import { AkError, type AkQuery, type AkResult, type AkRow, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type StockAnalysisSnapshot, type UsMarketSnapshot } from './types.js';
+import { AkError, type AkQuery, type AkResult, type AkRow, type AkToolsHealthSnapshot, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type StockAnalysisSnapshot, type UsMarketSnapshot } from './types.js';
 
 export { collectNotices, noticeSchema } from './notice-slots.js';
 export type { AkQuery, AkResult, NoticeSlot } from './types.js';
@@ -232,6 +232,47 @@ export class AkTools {
   ): Promise<StockAnalysisSnapshot> {
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     return this.analysisCache.load(symbolCode, fallbackName, port, timeoutMs, now, this.cooldown, signal);
+  }
+
+  async checkHealth(signal?: AbortSignal): Promise<AkToolsHealthSnapshot> {
+    const { port = Number(process.env.AKTOOLS_PORT ?? 8080), now = () => new Date() } = this.options;
+    const nowMs = now().getTime();
+    const activeCooldowns: Array<{ group: string; remainingSec: number }> = [];
+    for (const [key, expiresAt] of this.cooldown.entries()) {
+      if (expiresAt > nowMs) {
+        activeCooldowns.push({
+          group: key.replace(/^https?:\/\/[^/]+\/api\//, ''),
+          remainingSec: Math.ceil((expiresAt - nowMs) / 1000),
+        });
+      } else {
+        this.cooldown.delete(key);
+      }
+    }
+
+    const start = Date.now();
+    try {
+      await new AkHttp(port, 3_000, signal, this.cooldown).probeInterface('stock_zh_a_hist_tx', 2_500);
+      return {
+        ok: true,
+        port,
+        latencyMs: Date.now() - start,
+        activeCooldowns,
+      };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const reason = error instanceof AkError
+        ? `${error.reason}${error.httpStatus ? ` (HTTP ${error.httpStatus})` : ''}`
+        : error instanceof Error
+          ? error.name
+          : 'unknown';
+      return {
+        ok: false,
+        port,
+        latencyMs: Date.now() - start,
+        error: reason,
+        activeCooldowns,
+      };
+    }
   }
 
   async query(input: AkQuery, signal?: AbortSignal): Promise<AkResult[]> {

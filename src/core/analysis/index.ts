@@ -1,4 +1,10 @@
-export { writeStockAnalysisArchive, sanitizeArchiveSegment } from './archive.js';
+export {
+  findPreviousStockAnalysis,
+  parsePreviousAnalysisMarkdown,
+  sanitizeArchiveSegment,
+  writeStockAnalysisArchive,
+  type PreviousAnalysisSummary,
+} from './archive.js';
 export { runStockAnalysis, type StockAnalysisRunResult } from './handler.js';
 export { clearNoticeBodyCache, deepReadNotices, NoticeBodyCache, scoreNoticeImportance, selectImportantNotices, type AnalyzedNoticeInput, type NoticeBodyReader } from './notices.js';
 export {
@@ -17,6 +23,7 @@ export {
   renderAiSynthesisSection,
   renderCoreSectionsMarkdown,
   renderNoticesSummarySection,
+  renderPreviousComparisonSection,
   renderStageOneMarkdown,
   renderUnifiedAnalysisMarkdown,
   stockAnalysisAiJsonSchema,

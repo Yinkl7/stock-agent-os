@@ -8,6 +8,7 @@ import type {
 } from '../market/types.js';
 import { formatShanghaiMinute } from '../utils/date.js';
 import { extractJsonText } from '../utils/ai-structured.js';
+import type { PreviousAnalysisSummary } from './archive.js';
 import type { AnalyzedNoticeInput } from './notices.js';
 
 function clipText(value: string, maxLen: number): string {
@@ -152,6 +153,7 @@ export function buildStockAnalysisPrompt(
   snapshot: StockAnalysisSnapshot,
   analyzedNotices: readonly AnalyzedNoticeInput[],
   now: number,
+  previousAnalysis?: PreviousAnalysisSummary,
 ): string {
   const payload = {
     code: snapshot.code,
@@ -201,6 +203,7 @@ export function buildStockAnalysisPrompt(
       readMode: item.readMode,
       ...(item.excerpt ? { excerpt: item.excerpt } : {}),
     })),
+    ...(previousAnalysis ? { previousAnalysis } : {}),
   };
 
   return [
@@ -463,6 +466,48 @@ export function renderAiSynthesisSection(ai?: StockAnalysisAiOutput, aiErrorReas
   return lines;
 }
 
+export function renderPreviousComparisonSection(
+  snapshot: StockAnalysisSnapshot,
+  previous: PreviousAnalysisSummary,
+): string[] {
+  const lines: string[] = [];
+  lines.push('');
+  lines.push(`## 九、与上次归档研判对比（${previous.date}）`);
+
+  const deltaParts: string[] = [];
+  if (snapshot.valuation.status === 'ok') {
+    const cur = snapshot.valuation.data;
+    if (cur.close !== undefined && previous.close !== undefined && previous.close > 0) {
+      const pct = ((cur.close - previous.close) / previous.close) * 100;
+      deltaParts.push(`收盘价 ${formatNumber(previous.close)} → ${formatNumber(cur.close)} 元（${formatSignedPct(pct)}）`);
+    }
+    if (cur.peTtm !== undefined && previous.peTtm !== undefined) {
+      const diff = cur.peTtm - previous.peTtm;
+      deltaParts.push(`PE(TTM) ${formatNumber(previous.peTtm)} → ${formatNumber(cur.peTtm)}（${diff > 0 ? '+' : ''}${diff.toFixed(2)}）`);
+    }
+    if (cur.pb !== undefined && previous.pb !== undefined) {
+      const diff = cur.pb - previous.pb;
+      deltaParts.push(`PB ${formatNumber(previous.pb)} → ${formatNumber(cur.pb)}（${diff > 0 ? '+' : ''}${diff.toFixed(2)}）`);
+    }
+  }
+  if (deltaParts.length) {
+    lines.push(`- **估值变动**：${deltaParts.join(' ｜ ')}`);
+  } else if (previous.close !== undefined) {
+    lines.push(`- **上次归档价格**：${formatNumber(previous.close)} 元${previous.totalMarketCapText ? ` ｜ 总市值 ${previous.totalMarketCapText}` : ''}`);
+  }
+  if (previous.overallSummary) {
+    lines.push(`- **上次综合评价**：${truncateText(previous.overallSummary, 220)}`);
+  }
+  if (previous.highlights.length) {
+    lines.push(`- **上次核心看点**：${truncateText(previous.highlights[0], 140)}`);
+  }
+  if (previous.risks.length) {
+    lines.push(`- **上次潜在风险**：${truncateText(previous.risks[0], 140)}`);
+  }
+  lines.push(`- **归档文件**：\`${previous.fileName}\``);
+  return lines;
+}
+
 export function renderUnifiedAnalysisMarkdown(
   snapshot: StockAnalysisSnapshot,
   noticesStatus: 'ok' | 'empty' | 'error',
@@ -474,6 +519,7 @@ export function renderUnifiedAnalysisMarkdown(
     aiErrorReason?: string;
     archiveRelPath?: string;
     includeSourceFooter?: boolean;
+    previousAnalysis?: PreviousAnalysisSummary;
   } = {},
 ): string {
   const lines = [
@@ -491,6 +537,7 @@ export function renderUnifiedAnalysisMarkdown(
         '',
       ]),
     ...renderAiSynthesisSection(ai, options.aiErrorReason),
+    ...(options.previousAnalysis ? renderPreviousComparisonSection(snapshot, options.previousAnalysis) : []),
   ];
   if (options.archiveRelPath) {
     lines.push('');
