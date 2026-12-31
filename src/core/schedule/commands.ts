@@ -12,14 +12,16 @@ import {
 export const SCHEDULE_HELP = [
   '定时任务命令用法：',
   '- `/定时列表`：查看所有定时任务（附暂停/启用、立即执行、删除按钮）',
-  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|复盘|美股日报|指令>`',
-  '- `/定时修改 <id> [时区] [周期] [私聊|--dm|群聊|--group] [--bot <机器人>] [--name <名称>] [公告|复盘|美股日报|指令]`',
+  '- `/定时添加 [时区] <周期> [私聊|--dm] [--bot <机器人>] [--name <名称>] <公告|复盘|美股日报|预警|指令>`',
+  '- `/定时修改 <id> [时区] [周期] [私聊|--dm|群聊|--group] [--bot <机器人>] [--name <名称>] [公告|复盘|美股日报|预警|指令]`',
   '- `/定时历史 <id>`：查看任务最近 10 次执行记录',
   '- `/定时开启 <id>` / `/定时关闭 <id>` / `/定时删除 <id>` / `/定时执行 <id>`',
   '',
   '示例（支持北京时间 A股 & 美东时间 美股，自动处理夏令时）：',
   '- `/定时添加 每天 20:00 公告`（默认北京时间、news-assistant、推送当前群）',
   '- `/定时添加 工作日 15:30 复盘`（默认北京时间、stock-assistant、盘后推送自选股复盘日报）',
+  '- `/定时添加 盘中 每10分钟 私聊 预警`（默认北京时间、交易时段每 10 分钟静默扫描，命中阈值才推送高亮预警）',
+  '- `/定时修改 abc123 盘中 每15分钟`（随时调整盘中监听频率，支持 5–60 分钟）',
   '- `/定时添加 美东 工作日 20:00 私聊 美股日报`（美东时间、news-assistant、本地归档并推送美股每日简报）',
   '- `/定时添加 美东 工作日 09:00 私聊 检索 NVDA、AAPL 今日盘前新闻`',
   '- `/定时修改 abc123 工作日 09:30 --name 早盘摘要`',
@@ -31,7 +33,7 @@ export interface ParsedScheduleAdd {
   timezone: ScheduleTimezone;
   expression: string;
   crons: string[];
-  taskType: 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'prompt';
+  taskType: ScheduleTaskType;
   botId: string;
   name: string;
   prompt?: string;
@@ -109,6 +111,7 @@ function matchScheduleSegment(text: string): { rawSchedule: string; rest: string
     /^((?:每天|每日)\s*\d{1,2}[:：﹕]\d{2}(?:\s*[,，、]\s*\d{1,2}[:：﹕]\d{2})*)(?!\d)([\s\S]*)$/,
     /^(工作日\s*\d{1,2}[:：﹕]\d{2}(?:\s*[,，、]\s*\d{1,2}[:：﹕]\d{2})*)(?!\d)([\s\S]*)$/,
     /^(每\s*\d+\s*小时)([\s\S]*)$/,
+    /^(盘中\s*每\s*\d+\s*分钟)([\s\S]*)$/,
     /^(每\s*\d+\s*分钟)([\s\S]*)$/,
     /^([\d*,/-]+\s+[\d*,/-]+\s+[\d*,/-]+\s+[\d*,/-]+\s+[\d*,/-]+)(?=\s|[^\x00-\x7F]|$)([\s\S]*)$/,
   ];
@@ -236,6 +239,7 @@ const BUILTIN_TASK_META: Record<Exclude<ScheduleTaskType, 'prompt'>, { requiredB
   list_announcements: { requiredBot: 'news-assistant', label: '清单公告' },
   watchlist_review: { requiredBot: 'stock-assistant', label: '盘后复盘' },
   us_daily_report: { requiredBot: 'news-assistant', label: '美股日报' },
+  watchlist_alert: { requiredBot: 'news-assistant', label: '自选股预警' },
 };
 
 function resolveDmTargetForBot(
@@ -259,6 +263,7 @@ function resolveBuiltinTaskType(payload: string): { taskType: Exclude<ScheduleTa
   if (/^(?:清单)?(?:股票)?公告$/.test(payload)) return { taskType: 'list_announcements', defaultName: '清单公告' };
   if (/^(?:清单|自选股?|盘后|收盘)?复盘$/.test(payload)) return { taskType: 'watchlist_review', defaultName: '盘后复盘' };
   if (/^(?:每日)?美股(?:日报|简报|资讯日报|盘后日报)$/.test(payload)) return { taskType: 'us_daily_report', defaultName: '美股日报' };
+  if (/^(?:自选股?|清单|盘中|行情)?预警$/u.test(payload)) return { taskType: 'watchlist_alert', defaultName: '自选股预警' };
   return undefined;
 }
 
@@ -275,7 +280,7 @@ export function parseScheduleEditCommand(
   if (!idMatch || !idMatch[2]!.trim()) {
     return {
       ok: false,
-      error: '用法：`/定时修改 <id> [时区] [周期] [私聊|--dm|群聊|--group] [--bot <机器人>] [--name <名称>] [公告|复盘|美股日报|指令]`',
+      error: '用法：`/定时修改 <id> [时区] [周期] [私聊|--dm|群聊|--group] [--bot <机器人>] [--name <名称>] [公告|复盘|美股日报|预警|指令]`',
     };
   }
   let rest = idMatch[2]!.trimStart();
@@ -413,6 +418,7 @@ export function formatScheduleTaskDescription(
   if (item.taskType === 'list_announcements') return '清单公告';
   if (item.taskType === 'watchlist_review') return '清单盘后复盘';
   if (item.taskType === 'us_daily_report') return '美股每日简报';
+  if (item.taskType === 'watchlist_alert') return '自选股盘中异动预警';
   return style === 'short' ? (item.prompt ?? '') : `自定义指令（${item.prompt ?? ''}）`;
 }
 

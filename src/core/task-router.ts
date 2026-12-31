@@ -6,6 +6,7 @@ import {
   isStockAnalysisCommand,
   resolveAnalysisStock,
 } from './analysis/index.js';
+import { isAlertCommand, isAlertScanCommand } from './alerts/index.js';
 import type { AnnouncementQuery } from './announcements/index.js';
 import {
   hasNaturalStockCompareIntent,
@@ -29,7 +30,8 @@ export type ForcedTaskKind =
   | 'stock_analysis'
   | 'stock_compare'
   | 'direct_notice'
-  | 'stock_status_refresh';
+  | 'stock_status_refresh'
+  | 'watchlist_alert';
 
 export type ResolvedTask =
   | { kind: 'rejected'; message: string; summary: string }
@@ -41,6 +43,7 @@ export type ResolvedTask =
   | { kind: 'stock_analysis'; preResolvedStock?: Stock }
   | { kind: 'stock_compare'; preResolvedStocks?: Stock[] }
   | { kind: 'stock_status_refresh' }
+  | { kind: 'watchlist_alert' }
   | { kind: 'dispatch' };
 
 export type RunnableTask = Exclude<ResolvedTask, { kind: 'rejected' }>;
@@ -217,6 +220,16 @@ export function resolveLeaderSlashForward(text: string): LeaderSlashForward | un
       fallbackToSelf: true,
     };
   }
+  if (isAlertScanCommand(trimmed)) {
+    return {
+      kind: 'forward',
+      targetBotId: 'news-assistant',
+      forceKind: 'watchlist_alert',
+      goal: trimmed,
+      label: '自选股异动预警检测',
+      fallbackToSelf: true,
+    };
+  }
   if (isMarketDataSlashCommand(trimmed)) {
     const parsed = parseStockDataRequest(trimmed);
     if (!parsed || (parsed.kind !== 'board' && !parsed.targets.length)) {
@@ -268,6 +281,9 @@ export function crossBotCommandRedirect(
   if (botId !== 'news-assistant' && isMarketDataSlashCommand(text)) {
     return `A 股行情、资金流向与大盘指数查询由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/行情 600519\`、\`/资金 贵州茅台\` 或 \`/大盘\`。`;
   }
+  if (botId !== 'news-assistant' && isAlertCommand(text)) {
+    return `自选股异动预警由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/预警\`、\`/预警检测\`、\`/预警频率 10分钟\` 或 \`/预警价格 600519 上限 1650\`。`;
+  }
   return undefined;
 }
 
@@ -279,6 +295,8 @@ export function resolveScheduledTaskInput(item: ScheduleItem): { goal: string; f
       return { goal: '盘后复盘', forceKind: 'watchlist_review' };
     case 'us_daily_report':
       return { goal: '美股日报', forceKind: 'us_daily_report' };
+    case 'watchlist_alert':
+      return { goal: '/预警检测', forceKind: 'watchlist_alert' };
     case 'prompt':
       return { goal: item.prompt ?? '' };
   }
@@ -344,6 +362,13 @@ export async function resolveTaskRoute(params: {
       return { kind: 'rejected', message: '你的 Open ID 尚未配置为股票负责人，无法刷新个人股票清单状态。', summary: '无权限' };
     }
     return { kind: 'stock_status_refresh' };
+  }
+  const alertScan = forceKind === 'watchlist_alert' || (news && isAlertScanCommand(goal));
+  if (alertScan) {
+    if (enforceOwner && (!botOwnerOpenId || requesterOpenId !== botOwnerOpenId)) {
+      return { kind: 'rejected', message: '你的 Open ID 尚未配置为股票负责人，无法执行自选股异动预警检测。', summary: '无权限' };
+    }
+    return { kind: 'watchlist_alert' };
   }
   if (forceKind === 'direct_notice') {
     const resolvedDirect = directNoticeQuery ?? parseStockDataRequest(goal);
@@ -502,6 +527,13 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
         initialDetail: '正在并发拉取自选股近期公告并更新事件状态…',
         fallbackOnCardError: true,
         allowCard: true,
+        sendTextAckWhenNoCard: false,
+      };
+    case 'watchlist_alert':
+      return {
+        initialDetail: scheduled ? '正在执行盘中异动检测…' : '正在拉取自选股实时行情与公告，检测条件异动…',
+        fallbackOnCardError: true,
+        allowCard: !scheduled,
         sendTextAckWhenNoCard: false,
       };
     case 'dispatch':

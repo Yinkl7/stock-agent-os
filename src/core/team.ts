@@ -5,6 +5,14 @@ import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from 
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
 import { extractFetchedMessageText, type IncomingMessage } from '../im/messages.js';
 import {
+  AlertRulesStore,
+  AlertStateStore,
+  handleAlertCardAction,
+  handleAlertCommand,
+  isAlertCommand,
+  isAlertScanCommand,
+} from './alerts/index.js';
+import {
   AnnouncementReader,
   closePdfWorkerPool,
   type AnnouncementQuery,
@@ -73,6 +81,8 @@ export class Team {
   private readonly sessions = new TaskSessionManager();
   private readonly bots: Map<string, BotConfig>;
   private readonly stocks: StockModule;
+  private readonly alertRulesStore: AlertRulesStore;
+  private readonly alertStateStore: AlertStateStore;
   private readonly usWatchlistStore: UsWatchlistStore;
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: ScheduleRunner;
@@ -90,6 +100,8 @@ export class Team {
     this.bots = new Map(config.bots.filter(bot => bot.enabled).map(bot => [bot.id, bot]));
     this.stockData = stockData ?? new AkTools();
     this.stocks = new StockModule(config.stockListPath ?? resolve('config/stocks/owner.json'), this.stockData);
+    this.alertRulesStore = new AlertRulesStore(config.alertRulesPath ?? resolve('config/stocks/alert-rules.json'));
+    this.alertStateStore = new AlertStateStore(config.alertStatePath ?? resolve('config/stocks/alert-state.json'));
     this.usWatchlistStore = new UsWatchlistStore(config.usWatchlistPath ?? resolve('config/us-watchlist.json'));
     this.scheduleStore = new ScheduleStore(config.schedulePath ?? resolve('config/schedules/owner.json'));
     this.scheduler = new ScheduleRunner(this.scheduleStore, item => this.executeScheduledTask(item));
@@ -222,6 +234,22 @@ export class Team {
       return;
     }
     if (canManageStocks) {
+      if (isAlertCommand(message.text) && !isAlertScanCommand(message.text)) {
+        await handleAlertCommand({
+          botId,
+          message,
+          ownerOpenId: botOwnerOpenId,
+          bots: this.bots,
+          stockStore: this.stocks.store,
+          rulesStore: this.alertRulesStore,
+          stateStore: this.alertStateStore,
+          scheduleStore: this.scheduleStore,
+          scheduler: this.scheduler,
+          respond: text => this.reply(botId, message.messageId, text),
+          replyCard,
+        });
+        return;
+      }
       if (isUsWatchlistCommand(message.text)) {
         await handleUsWatchlistCommand({
           message,
@@ -355,6 +383,7 @@ export class Team {
     cardBotId?: string;
     preAcquiredReleaseSlot?: () => void;
     skipRefreshLockCheck?: boolean;
+    skipAlertLockCheck?: boolean;
     parentId?: string;
   }): Promise<TaskExecutionResult> {
     const {
@@ -372,6 +401,7 @@ export class Team {
       cardBotId,
       preAcquiredReleaseSlot,
       skipRefreshLockCheck = false,
+      skipAlertLockCheck = false,
       parentId,
     } = params;
     const botId = bot.id;
@@ -419,9 +449,27 @@ export class Team {
       acquiredRefreshLock = true;
     }
 
+    let acquiredAlertLock = false;
+    if (route.kind === 'watchlist_alert' && !skipAlertLockCheck) {
+      if (this.pendingQuickActions.has('watchlist_alert_scan')) {
+        preAcquiredReleaseSlot?.();
+        if (!scheduled) {
+          await delivery.sendText('自选股异动检测正在进行中，请勿重复操作。')
+            .catch(err => this.logReplyFailure(`bot=${botId}`, 'alert_busy', err));
+        }
+        return { status: 'skipped', summary: '异动检测正在进行中' };
+      }
+      this.pendingQuickActions.add('watchlist_alert_scan');
+      acquiredAlertLock = true;
+    }
+
     const releaseSlot = preAcquiredReleaseSlot ?? this.acquireSlot();
     if (!releaseSlot) {
       if (acquiredRefreshLock) this.pendingQuickActions.delete('stock_refresh_status');
+      if (acquiredAlertLock) this.pendingQuickActions.delete('watchlist_alert_scan');
+      if (scheduled && route.kind === 'watchlist_alert') {
+        return { status: 'skipped', summary: '达到并发上限' };
+      }
       const limit = this.maxConcurrentTasks;
       const busyText = scheduled
         ? `定时任务「${scheduleName ?? cardTitle}」已跳过：当前已有 ${limit} 个任务正在执行。`
@@ -435,7 +483,7 @@ export class Team {
     const useCard = presentation.allowCard
       && delivery.sendCard !== undefined
       && delivery.updateCard !== undefined
-      && (scheduled || bot.defaultCli === 'claude' || route.kind === 'stock_status_refresh' || route.kind === 'stock_compare');
+      && (scheduled || bot.defaultCli === 'claude' || route.kind === 'stock_status_refresh' || route.kind === 'stock_compare' || route.kind === 'watchlist_alert');
     const session = this.sessions.create({
       taskId,
       botId: sessionBotId,
@@ -485,6 +533,8 @@ export class Team {
         delivery,
         session,
         stocks: this.stocks,
+        alertRulesStore: this.alertRulesStore,
+        alertStateStore: this.alertStateStore,
         usWatchlistStore: this.usWatchlistStore,
         stockData: this.stockData,
         announcementReader: this.announcementReader,
@@ -519,6 +569,7 @@ export class Team {
       session.dispose();
       releaseSlot();
       if (acquiredRefreshLock) this.pendingQuickActions.delete('stock_refresh_status');
+      if (acquiredAlertLock) this.pendingQuickActions.delete('watchlist_alert_scan');
       console.info(`[任务 ${taskId}] 结束 bot=${botId}`);
     }
   }
@@ -551,6 +602,17 @@ export class Team {
 
     const scheduleResponse = await handleScheduleCardAction(action, ownerOpenId, this.scheduleStore, this.scheduler);
     if (scheduleResponse) return scheduleResponse;
+
+    const alertResponse = await handleAlertCardAction({
+      action,
+      ownerOpenId,
+      stockStore: this.stocks.store,
+      rulesStore: this.alertRulesStore,
+      stateStore: this.alertStateStore,
+      scheduleStore: this.scheduleStore,
+      scheduler: this.scheduler,
+    });
+    if (alertResponse) return alertResponse;
 
     const stockResponse = await this.stocks.handleCardAction(action, ownerOpenId);
     if (stockResponse) return stockResponse;
@@ -659,6 +721,55 @@ export class Team {
         });
       return {
         toast: { type: 'success', content: '已开始刷新自选股近期状态' },
+      };
+    }
+
+    if (quickAction === 'alert_scan_now') {
+      if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
+        return { toast: { type: 'error', content: '只有股票负责人可以触发异动预警检测。' } };
+      }
+      const dedupeKey = 'watchlist_alert_scan';
+      if (this.pendingQuickActions.has(dedupeKey)) {
+        return { toast: { type: 'warning', content: '自选股异动检测正在进行中，请勿重复点击。' } };
+      }
+      const targetBot = this.bots.get('news-assistant') ?? this.bots.get(botId);
+      if (!targetBot) {
+        return { toast: { type: 'warning', content: '当前未找到可用的执行机器人。' } };
+      }
+      const releaseSlot = this.acquireSlot();
+      if (!releaseSlot) {
+        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
+      }
+      this.pendingQuickActions.add(dedupeKey);
+      const delivery: DeliveryChannel = {
+        sendText: text => this.reply(botId, action.messageId, text),
+        ...(this.cards ? {
+          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
+        } : {}),
+      };
+      void this.runTask({
+        bot: targetBot,
+        cardBotId: botId,
+        goal: '/预警检测',
+        requesterOpenId: action.operatorOpenId,
+        cardTitle: '自选股异动检测',
+        scheduled: false,
+        now: Date.now(),
+        delivery,
+        enforceOwnerForListNotice: true,
+        forceKind: 'watchlist_alert',
+        preAcquiredReleaseSlot: releaseSlot,
+        skipAlertLockCheck: true,
+      })
+        .catch(err => this.logReplyFailure(`bot=${botId}`, 'alert_scan_now_task', err))
+        .finally(() => {
+          releaseSlot();
+          this.pendingQuickActions.delete(dedupeKey);
+        });
+      return {
+        toast: { type: 'success', content: '已发起自选股异动检测' },
       };
     }
 

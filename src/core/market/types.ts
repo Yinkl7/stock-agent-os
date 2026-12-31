@@ -14,6 +14,23 @@ export interface DailyStockFlow {
   amountYuan: number;
 }
 
+export interface AShareSpotQuote {
+  code: string;
+  name: string;
+  price: number;
+  changePct: number;
+  changeAmt?: number;
+  amplitudePct?: number;
+  turnoverRate?: number;
+  volumeRatio?: number;
+  speed?: number;
+  amountYuan?: number;
+  netFlowYuan?: number;
+  change5dPct?: number;
+  change20dPct?: number;
+  state?: string;
+}
+
 export interface UsDailyQuote {
   symbol: string;
   date: string;
@@ -229,6 +246,7 @@ export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
   listStocks?(signal?: AbortSignal): Promise<Stock[]>;
   listDailyFlows?(signal?: AbortSignal): Promise<DailyStockFlow[]>;
+  listAShareSpots?(signal?: AbortSignal): Promise<AShareSpotQuote[]>;
   fetchUsMarketSnapshot?(
     symbols: readonly string[],
     signal?: AbortSignal,

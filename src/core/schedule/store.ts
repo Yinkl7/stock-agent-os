@@ -6,7 +6,7 @@ import { parseScheduleExpression, type ScheduleTimezone } from './time.js';
 
 export const MAX_SCHEDULES = 30;
 export const MAX_RECENT_RUNS = 10;
-export type ScheduleTaskType = 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'prompt';
+export type ScheduleTaskType = 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'watchlist_alert' | 'prompt';
 export type ScheduleRunStatus = TaskExecutionStatus;
 
 const scheduleTargetSchema = z.strictObject({
@@ -29,7 +29,7 @@ const scheduleItemSchema = z.strictObject({
   timezone: z.enum(['Asia/Shanghai', 'America/New_York']),
   expression: z.string().trim().min(1).max(120),
   crons: z.array(z.string().trim().min(1)).min(1).max(24),
-  taskType: z.enum(['list_announcements', 'watchlist_review', 'us_daily_report', 'prompt']),
+  taskType: z.enum(['list_announcements', 'watchlist_review', 'us_daily_report', 'watchlist_alert', 'prompt']),
   botId: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(4000).optional(),
   target: scheduleTargetSchema,

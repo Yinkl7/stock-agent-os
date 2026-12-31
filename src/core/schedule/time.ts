@@ -189,9 +189,55 @@ function parseTimesList(rawTimes: string): Array<{ hour: number; minute: number;
   return result;
 }
 
+function expandIntradayTradingCrons(step: number): string[] {
+  if (!Number.isInteger(step) || step < 5) {
+    throw new Error('定时周期最短为每 5 分钟一次');
+  }
+  if (step > 60) {
+    throw new Error('“盘中每 N 分钟”的 N 须为 5–60 的整数');
+  }
+  const minutesByHour = new Map<number, number[]>();
+  const recordMinutes = (startMin: number, endMin: number) => {
+    for (let m = startMin; m <= endMin; m += step) {
+      const hour = Math.floor(m / 60);
+      const min = m % 60;
+      const list = minutesByHour.get(hour) ?? [];
+      if (!list.includes(min)) list.push(min);
+      minutesByHour.set(hour, list);
+    }
+  };
+  recordMinutes(9 * 60 + 30, 11 * 60 + 30);
+  recordMinutes(13 * 60, 15 * 60);
+
+  const sortedHours = [...minutesByHour.keys()].sort((a, b) => a - b);
+  const groups: Array<{ startHour: number; endHour: number; minExpr: string }> = [];
+  for (const hour of sortedHours) {
+    const mins = minutesByHour.get(hour)!.slice().sort((a, b) => a - b);
+    const minExpr = mins.join(',');
+    const prev = groups.at(-1);
+    if (prev && prev.endHour + 1 === hour && prev.minExpr === minExpr) {
+      prev.endHour = hour;
+    } else {
+      groups.push({ startHour: hour, endHour: hour, minExpr });
+    }
+  }
+  return groups.map(g => {
+    const hourExpr = g.startHour === g.endHour ? String(g.startHour) : `${g.startHour}-${g.endHour}`;
+    return `${g.minExpr} ${hourExpr} * * 1-5`;
+  });
+}
+
 export function parseScheduleExpression(raw: string): ParsedSchedule {
   const trimmed = raw.trim().replace(/\s+/g, ' ');
   if (!trimmed) throw new Error('请提供定时规则，例如“每天 20:00”或“0 20 * * 1-5”');
+
+  const intradayEveryMinutes = /^盘中\s*每\s*(\d+)\s*分钟$/.exec(trimmed);
+  if (intradayEveryMinutes) {
+    const step = Number(intradayEveryMinutes[1]);
+    const crons = expandIntradayTradingCrons(step);
+    ensureMinimumInterval(crons.map(parseCron));
+    return { expression: `盘中 每 ${step} 分钟`, crons };
+  }
 
   const daily = /^(?:每天|每日)\s*(.+)$/.exec(trimmed);
   if (daily) {

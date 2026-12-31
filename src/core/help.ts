@@ -1,6 +1,7 @@
 import type { BotConfig } from '../app/config.js';
 import { buildHelpCard, buildStockListCard, type CardJson, type HelpCardSection } from '../im/card.js';
 import type { CardAction, CardActionResponse } from '../im/feishu.js';
+import { ALERT_HELP } from './alerts/index.js';
 import { SCHEDULE_HELP } from './schedule/commands.js';
 import { buildScheduleListCardForStore } from './schedule/handler.js';
 import type { ScheduleRunner } from './schedule/runner.js';
@@ -9,7 +10,7 @@ import { STOCK_HELP } from './stocks/handler.js';
 import { toStockListCardEntries } from './stocks/events.js';
 import type { StockListStore } from './stocks/store.js';
 
-export type HelpTopic = 'overview' | 'stocks' | 'schedule' | 'notice';
+export type HelpTopic = 'overview' | 'stocks' | 'schedule' | 'notice' | 'alerts';
 
 export const NOTICE_HELP = [
   'A 股结构化数据与公告核实（可直接向 CEO 助理或资讯助手提问，需本机已启动 AKTools）：',
@@ -27,7 +28,7 @@ const OVERVIEW_SECTIONS: HelpCardSection[] = [
   {
     title: '1. `@CEO助理` 一站式入口 & 多机器人协同',
     items: [
-      '支持直接向 `@CEO助理`（`ceo-assistant`）发送全部斜杠命令（`/行情`、`/资金`、`/大盘`、`/分析`、`/对比`、`/复盘`、`/美股日报`、`/公告`、`/股票*`、`/定时*`）与截图/文件导入，结果与交互卡片都在原对话中直接返回；仍可按需直连 `@资讯助手` / `@股票助手`',
+      '支持直接向 `@CEO助理`（`ceo-assistant`）发送全部斜杠命令（`/行情`、`/资金`、`/大盘`、`/分析`、`/对比`、`/复盘`、`/美股日报`、`/公告`、`/预警*`、`/股票*`、`/定时*`）与截图/文件导入，结果与交互卡片都在原对话中直接返回；仍可按需直连 `@资讯助手` / `@股票助手`',
       '向 CEO 助理发送复合问题（如「查一下 002277 最近公告和财报并分析风险」「查宁德时代资金流并结合近期新闻分析」），可自动串联资讯/数据/公告查证与股票研究，回复机器人消息继续追问可自动带入上文',
     ],
   },
@@ -37,6 +38,7 @@ const OVERVIEW_SECTIONS: HelpCardSection[] = [
       '行情/资金/大盘：`/行情 600519`、`/资金 贵州茅台`、`/大盘`（或自然语言「创业板指今天涨了多少」「查宁德时代近5日资金流向」）',
       '板块/财报/行业：`查询白酒概念板块成分股`、`查 600519 2024 年报净利润`、`查 002594 所属行业`',
       '公告核实：`/公告`（查自选股清单）、`/公告 600519`、`查贵州茅台最近公告`（自动核对官方 PDF 并由 Claude 摘要）',
+      '盘中异动预警：`/预警`（规则/频率/目标价/今日触发面板）、`/预警检测`、`/预警频率 10分钟`（支持 5–60 分钟随时调频，300/688 按 20% 涨跌停自适应；无异动静默，命中即推送）',
       '自选股盘后复盘：发送 `/复盘`（向 `@CEO助理` 或 `@股票助手`），汇总当日涨跌、大盘基准对照（上证/沪深300超额）、持仓浮盈浮亏、量比、5日/20日涨幅与资金流点评并本地归档',
       '个股深度分析：发送 `/分析 600519` 或 `/分析 贵州茅台`，同一卡片内渐进补全公司档案、经营业务、估值财务、前十大股东、近 10 条公告总结与 AI 研判并本地归档（自动对比上次研判变化）',
       '多股横向对比：发送 `/对比 贵州茅台 五粮液`（支持 2–4 只 A 股），横向对比估值、盈利与成长、近 20 日量价及主力资金并生成 AI 差异化点评',
@@ -59,7 +61,7 @@ const OVERVIEW_SECTIONS: HelpCardSection[] = [
     title: '4. 双时区定时任务（所有已启用机器人通用）',
     items: [
       '管理卡片：`/定时列表` 一键启用/暂停、立即执行或删除；`/定时修改 <id> ...` 与 `/定时历史 <id>` 修改规则及查看最近 10 次记录',
-      'A 股（北京时间）：`/定时添加 每天 20:00 公告` 或 `/定时添加 工作日 15:30 复盘`',
+      'A 股（北京时间）：`/定时添加 每天 20:00 公告`、`/定时添加 工作日 15:30 复盘` 或 `/定时添加 盘中 每10分钟 私聊 预警`',
       '美股（美东时间，自动夏/冬令时）：`/定时添加 美东 工作日 20:00 私聊 美股日报` 或 `/定时添加 美东 工作日 09:00 私聊 检索 NVDA 盘前新闻`',
     ],
   },
@@ -67,10 +69,10 @@ const OVERVIEW_SECTIONS: HelpCardSection[] = [
 
 function botRoleHint(bot: BotConfig): string {
   if (bot.id === 'news-assistant') {
-    return '适合处理实时联网资讯、A 股行情/资金/大盘/财报/公告核实（`/行情`、`/资金`、`/大盘`、`/公告`）、`/美股日报` 每日简报，以及个人股票清单与截图/文件导入；也支持 `/报告`、`/状态` 与 `/定时*`。';
+    return '适合处理实时联网资讯、A 股行情/资金/大盘/财报/公告核实（`/行情`、`/资金`、`/大盘`、`/公告`）、自选股盘中异动预警（`/预警`、`/预警检测`、`/预警频率`）、`/美股日报` 每日简报，以及个人股票清单与截图/文件导入；也支持 `/报告`、`/状态` 与 `/定时*`。';
   }
   if (bot.id === 'ceo-assistant') {
-    return '团队总入口兼负责人：既可直接接收全部斜杠命令（`/行情`、`/资金`、`/大盘`、`/分析`、`/对比`、`/复盘`、`/美股日报`、`/公告`、`/股票*`、`/报告`、`/美股周报`、`/状态`、`/定时*`）与截图/文件导入，也擅长需要「多角色深度串联 + 四段式可追溯汇总」的复合提问。';
+    return '团队总入口兼负责人：既可直接接收全部斜杠命令（`/行情`、`/资金`、`/大盘`、`/分析`、`/对比`、`/复盘`、`/美股日报`、`/公告`、`/预警*`、`/股票*`、`/报告`、`/美股周报`、`/状态`、`/定时*`）与截图/文件导入，也擅长需要「多角色深度串联 + 四段式可追溯汇总」的复合提问。';
   }
   if (bot.id === 'stock-assistant') {
     return '专注 A 股研究：发送 `/分析 <代码或名称>` 获取深度研判；发送 `/对比 <标的1> <标的2>` 横向对比 2–4 只同业股；发送 `/复盘` 或「盘后复盘」生成自选股复盘日报；也支持 `/报告` 与 `/状态`。';
@@ -89,7 +91,7 @@ function formatHelpText(bot: BotConfig): string {
     for (const item of section.items) lines.push(`- ${item}`);
     lines.push('');
   }
-  lines.push('查看子主题详览：`/帮助 股票`、`/帮助 定时`、`/帮助 公告`');
+  lines.push('查看子主题详览：`/帮助 股票`、`/帮助 预警`、`/帮助 定时`、`/帮助 公告`');
   return lines.join('\n');
 }
 
@@ -100,6 +102,7 @@ export function parseHelpTopic(text: string): HelpTopic | undefined {
   const arg = (match[1] ?? match[2] ?? '').trim().toLowerCase();
   if (!arg) return 'overview';
   if (/^(?:股票|清单|自选|导入|stock|stocks)$/i.test(arg)) return 'stocks';
+  if (/^(?:预警|异动|alert|alerts)$/i.test(arg)) return 'alerts';
   if (/^(?:定时|任务|闹钟|schedule|cron)$/i.test(arg)) return 'schedule';
   if (/^(?:公告|数据|财报|板块|行业|notice|notices|data)$/i.test(arg)) return 'notice';
   return 'overview';
@@ -115,6 +118,10 @@ export async function handleHelpCommand(params: {
   const { bot, topic, showQuickButtons = false, respond, replyCard } = params;
   if (topic === 'stocks') {
     await respond(STOCK_HELP);
+    return;
+  }
+  if (topic === 'alerts') {
+    await respond(ALERT_HELP);
     return;
   }
   if (topic === 'schedule') {

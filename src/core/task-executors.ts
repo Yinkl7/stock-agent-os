@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
-import { buildStockDataCard, buildStockListCard } from '../im/card.js';
+import { buildAlertTriggeredCard, buildStockDataCard, buildStockListCard } from '../im/card.js';
+import { runWatchlistAlertScan, type AlertRulesStore, type AlertStateStore } from './alerts/index.js';
 import { runStockAnalysis } from './analysis/index.js';
 import { runStockCompare } from './compare/index.js';
 import {
@@ -42,6 +43,8 @@ export interface TaskExecutionContext {
   delivery: DeliveryChannel;
   session: TaskSession;
   stocks: StockModule;
+  alertRulesStore: AlertRulesStore;
+  alertStateStore: AlertStateStore;
   usWatchlistStore?: UsWatchlistStore;
   stockData: StockDataClient;
   announcementReader: AnnouncementReaderPort;
@@ -368,6 +371,73 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           : '自选股状态刷新失败，请检查 AKTools 服务是否已启动。';
         console.error(`[任务 ${ctx.taskId}] 状态刷新失败 ${failureDetails(error)}`);
         await ctx.finish(msg);
+        return { status: 'failed', summary: msg };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    case 'watchlist_alert': {
+      ctx.setStage('watchlist_alert');
+      const timeoutMs = Math.min(ctx.config.cliTimeoutMs, 120_000);
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), timeoutMs);
+      const signal = AbortSignal.any([ctx.session.signal, deadline.signal]);
+      try {
+        const result = await runWatchlistAlertScan({
+          stockStore: ctx.stocks.store,
+          rulesStore: ctx.alertRulesStore,
+          stateStore: ctx.alertStateStore,
+          stockData: ctx.stockData,
+          now: ctx.now,
+          scheduled: ctx.scheduled,
+          signal,
+          concurrency: ctx.config.announcementConcurrency,
+          onProgress: detail => ctx.session.setDetail(detail),
+        });
+        ctx.session.signal.throwIfAborted();
+        ctx.setStage('final_reply');
+        if (result.status === 'triggered') {
+          const quickActionStocks = ctx.stocks.selectQuickActionStocks(
+            result.candidates,
+            ctx.requesterOpenId,
+            ctx.botOwnerOpenId,
+            false,
+          );
+          await ctx.session.finishWithCard(
+            buildAlertTriggeredCard({
+              hits: result.alerts,
+              checkedCount: result.checkedCount,
+              source: result.source,
+              noticeChecked: result.noticeChecked,
+              scheduled: ctx.scheduled,
+              now: ctx.now,
+              quickActionStocks,
+            }),
+            result.fallbackText,
+          );
+          return { status: 'success', summary: result.summary };
+        }
+        if (result.status === 'failed') {
+          if (!ctx.scheduled) {
+            await ctx.finish(result.fallbackText);
+          }
+          return { status: 'failed', summary: result.summary };
+        }
+        if (ctx.scheduled) {
+          return { status: 'skipped', summary: result.summary };
+        }
+        await ctx.finish(result.fallbackText);
+        return { status: 'success', summary: result.summary };
+      } catch (error) {
+        ctx.session.signal.throwIfAborted();
+        const msg = deadline.signal.aborted
+          ? '自选股异动检测超时，请稍后重试。'
+          : '自选股异动检测失败，请检查 AKTools 服务是否已启动。';
+        console.error(`[任务 ${ctx.taskId}] 异动检测失败 ${failureDetails(error)}`);
+        if (!ctx.scheduled) {
+          await ctx.finish(msg);
+        }
         return { status: 'failed', summary: msg };
       } finally {
         clearTimeout(timer);

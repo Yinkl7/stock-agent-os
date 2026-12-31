@@ -1,3 +1,4 @@
+import { resolveASharePriceLimit } from '../market/a-share-rules.js';
 import type { AkResult, DailyStockFlow } from '../market/types.js';
 import { getActiveStockEvents } from '../stocks/events.js';
 import type { WatchlistGroup, WatchlistStock } from '../stocks/store.js';
@@ -197,10 +198,12 @@ export function buildStockReview(
 
   const flags: string[] = [];
   if (changePct !== undefined) {
-    if (changePct >= 9.5) flags.push('涨停/逼近涨停');
-    else if (changePct >= 5) flags.push('大涨');
-    else if (changePct <= -9.5) flags.push('跌停/逼近跌停');
-    else if (changePct <= -5) flags.push('大跌');
+    const priceLimit = resolveASharePriceLimit(stock.code, stock.name);
+    const bigMovePct = Math.round(5 * priceLimit.multiplier * 10) / 10;
+    if (changePct >= priceLimit.nearLimitPct) flags.push('涨停/逼近涨停');
+    else if (changePct >= bigMovePct) flags.push('大涨');
+    else if (changePct <= -priceLimit.nearLimitPct) flags.push('跌停/逼近跌停');
+    else if (changePct <= -bigMovePct) flags.push('大跌');
   }
   if (volumeRatio5d !== undefined) {
     if (volumeRatio5d >= 1.8) flags.push(`明显放量(${volumeRatio5d.toFixed(2)}倍)`);

@@ -4,13 +4,14 @@ import { AkDirectoryCache, resolveDirectoryName, type DirectorySnapshot } from '
 import { formatShanghaiDate } from '../utils/date.js';
 import { AkDailyFlowCache } from './aktools-flows.js';
 import { AkIndexSpotCache, queryIndexRows, resolveIndexSpec } from './aktools-index.js';
+import { AkSpotCache } from './aktools-spot.js';
 import { AkStockAnalysisCache } from './aktools-analysis.js';
 import { AkUsMarketCache } from './aktools-us.js';
 import { code, day, text } from './aktools-fields.js';
 import { AkHttp } from './aktools-http.js';
 import { onLimit, pivot, requireFields, type Read } from './aktools-shared.js';
 import { addNotices, orderedNotices } from './notice-slots.js';
-import { AkError, type AkQuery, type AkResult, type AkRow, type AkToolsHealthSnapshot, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type StockAnalysisSnapshot, type UsMarketSnapshot } from './types.js';
+import { AkError, type AkQuery, type AkResult, type AkRow, type AkToolsHealthSnapshot, type AShareSpotQuote, type DailyStockFlow, type DateRange, type NoticeSlot, type RawRow, type Stock, type StockAnalysisSnapshot, type UsMarketSnapshot } from './types.js';
 
 export { collectNotices, noticeSchema } from './notice-slots.js';
 export type { AkQuery, AkResult, NoticeSlot } from './types.js';
@@ -200,6 +201,7 @@ export class AkTools {
   private readonly cooldown = new Map<string, number>();
   private readonly directoryCache = new AkDirectoryCache();
   private readonly flowCache = new AkDailyFlowCache();
+  private readonly spotCache = new AkSpotCache();
   private readonly indexSpotCache = new AkIndexSpotCache();
   private readonly usCache = new AkUsMarketCache();
   private readonly analysisCache = new AkStockAnalysisCache();
@@ -214,6 +216,11 @@ export class AkTools {
   async listDailyFlows(signal?: AbortSignal): Promise<DailyStockFlow[]> {
     const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
     return this.flowCache.load(port, timeoutMs, now, this.cooldown, signal);
+  }
+
+  async listAShareSpots(signal?: AbortSignal): Promise<AShareSpotQuote[]> {
+    const { port = Number(process.env.AKTOOLS_PORT ?? 8080), timeoutMs = 15000, now = () => new Date() } = this.options;
+    return this.spotCache.load(port, timeoutMs, now, this.cooldown, signal);
   }
 
   async fetchUsMarketSnapshot(

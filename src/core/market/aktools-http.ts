@@ -3,7 +3,7 @@ import { AkError, type RawRow } from './types.js';
 export { AkError, type RawRow } from './types.js';
 
 const endpoints = z.enum([
-  'stock_zh_a_hist_tx',
+  'stock_zh_a_hist_tx', 'stock_zh_a_spot_tx',
   'stock_profile_cninfo', 'stock_board_industry_info_ths', 'stock_board_concept_info_ths',
   'stock_sector_spot', 'stock_sector_detail',
   'stock_zh_a_hist_em', 'stock_info_a_code_name', 'stock_individual_info_em',
