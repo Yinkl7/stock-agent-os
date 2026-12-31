@@ -388,7 +388,7 @@ export class Team {
     const useCard = presentation.allowCard
       && delivery.sendCard !== undefined
       && delivery.updateCard !== undefined
-      && (scheduled || bot.defaultCli === 'claude' || route.kind === 'stock_status_refresh');
+      && (scheduled || bot.defaultCli === 'claude' || route.kind === 'stock_status_refresh' || route.kind === 'stock_compare');
     const session = this.sessions.create({
       taskId,
       botId: sessionBotId,

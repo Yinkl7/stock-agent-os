@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
 import { buildStockDataCard, buildStockListCard } from '../im/card.js';
 import { runStockAnalysis } from './analysis/index.js';
+import { runStockCompare } from './compare/index.js';
 import {
   type AnnouncementReaderPort,
   answerAnnouncements,
@@ -195,6 +196,81 @@ async function executeStockAnalysis(
   return { status: 'success', summary: analysisResult!.summary };
 }
 
+async function executeStockCompare(
+  task: Extract<RunnableTask, { kind: 'stock_compare' }>,
+  ctx: TaskExecutionContext,
+): Promise<TaskExecutionResult> {
+  ctx.setStage('stock_compare');
+  const timeoutMs = Math.min(ctx.config.cliTimeoutMs, 270_000);
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const boundedSignal = AbortSignal.any([ctx.session.signal, deadline.signal]);
+  let stage1Markdown: string | undefined;
+  let compareResult: Awaited<ReturnType<typeof runStockCompare>> | undefined;
+  let degradedError: string | undefined;
+
+  try {
+    compareResult = await runStockCompare({
+      bot: ctx.bot,
+      goal: ctx.goal,
+      now: ctx.now,
+      reportDir: ctx.config.stockCompareDir ?? resolve('reports/stock-compare'),
+      stockStore: ctx.stocks.store,
+      stockData: ctx.stockData,
+      runAi: ctx.runAi,
+      signal: boundedSignal,
+      preResolvedStocks: task.preResolvedStocks,
+      onProgress: detail => ctx.session.setDetail(detail),
+      onStageOneReady: async markdown => {
+        stage1Markdown = markdown;
+        await ctx.session.updateLiveMarkdown(markdown);
+      },
+      onLiveMarkdown: markdown => ctx.session.setLiveMarkdown(markdown),
+    });
+  } catch (error) {
+    ctx.session.signal.throwIfAborted();
+    console.error(`[任务 ${ctx.taskId}] 多股对比失败 ${failureDetails(error)}`);
+    degradedError = deadline.signal.aborted
+      ? '多股对比分析超时，请稍后重试。'
+      : '多股对比分析失败，请检查 AKTools 服务或稍后重试。';
+  } finally {
+    clearTimeout(timer);
+  }
+
+  ctx.setStage('final_reply');
+  if (degradedError !== undefined) {
+    if (stage1Markdown) {
+      const cleanStage1 = stage1Markdown.replace(/\n+> ⏳[^\n]*$/u, '').trimEnd();
+      const degradedBody = `${cleanStage1}\n\n---\n> ⚠️ **AI 对比点评未能完成**（${degradedError}），以上量化对比表均已完整保留。`;
+      await ctx.session.finishInPlace(degradedBody).catch(() => {});
+    } else {
+      await ctx.finish(degradedError).catch(() => {});
+    }
+    return { status: 'failed', summary: degradedError };
+  }
+
+  if (compareResult!.status === 'failed') {
+    await ctx.finish(compareResult!.answer);
+    return { status: 'failed', summary: compareResult!.answer };
+  }
+
+  const quickAddStocks = await ctx.stocks.filterQuickAddStocks(
+    compareResult!.stocks,
+    ctx.requesterOpenId,
+    ctx.botOwnerOpenId,
+    ctx.scheduled,
+    ctx.session.signal,
+  );
+  const quickActionStocks = ctx.stocks.selectQuickActionStocks(
+    compareResult!.stocks,
+    ctx.requesterOpenId,
+    ctx.botOwnerOpenId,
+    ctx.scheduled,
+  );
+  await ctx.session.finishInPlace(compareResult!.fullMarkdown, quickAddStocks, quickActionStocks);
+  return { status: 'success', summary: compareResult!.summary };
+}
+
 export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionContext): Promise<TaskExecutionResult> {
   switch (task.kind) {
     case 'stock_lookup':
@@ -202,6 +278,9 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
 
     case 'stock_analysis':
       return executeStockAnalysis(task, ctx);
+
+    case 'stock_compare':
+      return executeStockCompare(task, ctx);
 
     case 'watchlist_review':
       ctx.setStage('watchlist_review');

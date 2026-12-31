@@ -1,5 +1,4 @@
 import { relative } from 'node:path';
-import { z } from 'zod';
 import type { BotConfig } from '../../app/config.js';
 import { collectNotices } from '../market/notice-slots.js';
 import { stockChoices } from '../market/stock-data.js';
@@ -9,6 +8,11 @@ import { recordWatchlistEventsFromNotices } from '../stocks/status-refresh.js';
 import type { StockListStore } from '../stocks/store.js';
 import { delayAbortable } from '../utils/abort.js';
 import { formatShanghaiDate } from '../utils/date.js';
+import {
+  describeAiError,
+  formatAiDiagnostic,
+  isAiFormatError,
+} from '../utils/ai-structured.js';
 import { writeStockAnalysisArchive } from './archive.js';
 import { deepReadNotices, type AnalyzedNoticeInput, type NoticeBodyReader } from './notices.js';
 import { extractStockAnalysisTargets, findMentionedStocksInText, resolveAnalysisStock } from './parser.js';
@@ -79,40 +83,6 @@ function hasAnySnapshotData(snapshot: StockAnalysisSnapshot): boolean {
     snapshot.fundFlows,
     snapshot.researchReports,
   ].some(section => section.status === 'ok');
-}
-
-function describeAiError(error: unknown, timedOut: boolean): string {
-  if (timedOut) return 'AI 研判超时';
-  if (error instanceof Error) {
-    if (error.message === 'AI 调用超时') return 'AI 调用超时';
-    if (/格式无效|JSON|ZodError|structured_output/i.test(error.message) || error instanceof z.ZodError || error instanceof SyntaxError) {
-      return 'AI 输出格式异常';
-    }
-    if (/login|auth|登录/i.test(error.message)) return 'CLI 登录状态异常';
-  }
-  return 'AI 服务暂不可用';
-}
-
-function isAiFormatError(error: unknown): boolean {
-  if (error instanceof z.ZodError || error instanceof SyntaxError) return true;
-  if (error instanceof Error) {
-    return /格式无效|JSON|structured_output/i.test(error.message);
-  }
-  return false;
-}
-
-function formatAiDiagnostic(error: unknown): string {
-  if (error instanceof z.ZodError) {
-    return 'zod:' + error.issues.slice(0, 3).map(issue => `${issue.path.join('.') || 'root'}:${issue.code}`).join(',');
-  }
-  if (error instanceof SyntaxError) return 'json_syntax';
-  if (error instanceof Error) {
-    if (error.message === 'AI 调用超时') return 'timeout';
-    if (error.message.includes('格式无效')) return 'runner_invalid';
-    if (error.message.startsWith('AI CLI 异常退出')) return 'cli_exit';
-    return error.name || 'error';
-  }
-  return 'unknown';
 }
 
 async function queryLatestNoticesWithRetry(

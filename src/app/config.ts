@@ -38,6 +38,7 @@ export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'maxConcurrentT
   schedulePath?: string;
   usReportDir?: string;
   stockAnalysisDir?: string;
+  stockCompareDir?: string;
 };
 
 export function defaultBotOwnerEnvName(botId: string): string {

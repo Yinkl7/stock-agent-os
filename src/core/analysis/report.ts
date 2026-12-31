@@ -7,23 +7,13 @@ import type {
   StockSectionState,
 } from '../market/types.js';
 import { formatShanghaiMinute } from '../utils/date.js';
+import { extractJsonText } from '../utils/ai-structured.js';
 import type { AnalyzedNoticeInput } from './notices.js';
 
 function clipText(value: string, maxLen: number): string {
   const clean = value.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen).trimEnd()}…`;
-}
-
-function extractJsonText(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  if (fenced?.[1]) return fenced[1].trim();
-  if (trimmed.startsWith('{')) return trimmed;
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start >= 0 && end > start) return trimmed.slice(start, end + 1).trim();
-  return trimmed;
 }
 
 const noticeSummaryItemSchema = z.object({

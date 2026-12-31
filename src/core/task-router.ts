@@ -7,6 +7,13 @@ import {
   resolveAnalysisStock,
 } from './analysis/index.js';
 import type { AnnouncementQuery } from './announcements/index.js';
+import {
+  hasNaturalStockCompareIntent,
+  hasStockCompareArgs,
+  isStockCompareCommand,
+  resolveCompareStocksFromText,
+  STOCK_COMPARE_USAGE_HINT,
+} from './compare/index.js';
 import { announcementOptions, isMarketDataSlashCommand, isStockDataRequest, parseStockDataRequest } from './market/stock-data.js';
 import type { Stock, StockDataClient } from './market/types.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest } from './review/index.js';
@@ -20,6 +27,7 @@ export type ForcedTaskKind =
   | 'watchlist_review'
   | 'us_daily_report'
   | 'stock_analysis'
+  | 'stock_compare'
   | 'direct_notice'
   | 'stock_status_refresh';
 
@@ -31,6 +39,7 @@ export type ResolvedTask =
   | { kind: 'watchlist_review' }
   | { kind: 'us_daily_report' }
   | { kind: 'stock_analysis'; preResolvedStock?: Stock }
+  | { kind: 'stock_compare'; preResolvedStocks?: Stock[] }
   | { kind: 'stock_status_refresh' }
   | { kind: 'dispatch' };
 
@@ -143,6 +152,22 @@ export type LeaderSlashForward =
 export function resolveLeaderSlashForward(text: string): LeaderSlashForward | undefined {
   const trimmed = text.trim();
   if (!trimmed.startsWith('/')) return undefined;
+  if (isStockCompareCommand(trimmed)) {
+    if (!hasStockCompareArgs(trimmed)) {
+      return {
+        kind: 'invalid',
+        message: STOCK_COMPARE_USAGE_HINT,
+      };
+    }
+    return {
+      kind: 'forward',
+      targetBotId: 'stock-assistant',
+      forceKind: 'stock_compare',
+      goal: trimmed,
+      label: '多股横向对比',
+      fallbackToSelf: true,
+    };
+  }
   if (isStockAnalysisCommand(trimmed)) {
     return {
       kind: 'forward',
@@ -225,6 +250,9 @@ export function crossBotCommandRedirect(
   if (botId !== 'news-assistant' && isUsDailyReportCommand(text)) {
     return `美股每日简报由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/美股日报\`，也可使用 \`/定时添加 美东 工作日 20:00 私聊 美股日报\`。`;
   }
+  if (botId !== 'stock-assistant' && isStockCompareCommand(text)) {
+    return `多股横向对比分析由股票助手负责，请向股票助手或 ${leaderLabel} 发送 \`/对比 贵州茅台 五粮液\` 或 \`/对比 600519 000858\`。`;
+  }
   if (botId !== 'stock-assistant' && isStockAnalysisCommand(text)) {
     return `个股深度分析由股票助手负责，请向股票助手或 ${leaderLabel} 发送 \`/分析 600519\` 或 \`/分析 贵州茅台\`。`;
   }
@@ -305,6 +333,7 @@ export async function resolveTaskRoute(params: {
   const { botId, goal, requesterOpenId, botOwnerOpenId, enforceOwner, forceKind, directNoticeQuery, stockData } = params;
   const news = botId === 'news-assistant';
   if (forceKind === 'stock_analysis') return { kind: 'stock_analysis' };
+  if (forceKind === 'stock_compare') return { kind: 'stock_compare' };
   if (forceKind === 'stock_lookup') return { kind: 'stock_lookup' };
   const statusRefresh = forceKind === 'stock_status_refresh' || (news && isStockStatusRefreshCommand(goal));
   if (statusRefresh) {
@@ -375,6 +404,32 @@ export async function resolveTaskRoute(params: {
   if (watchlistReview) return { kind: 'watchlist_review' };
 
   if (botId === 'stock-assistant') {
+    if (isStockCompareCommand(goal)) {
+      if (!hasStockCompareArgs(goal)) {
+        return { kind: 'rejected', message: STOCK_COMPARE_USAGE_HINT, summary: '请提供 2 至 4 只股票' };
+      }
+      return { kind: 'stock_compare' };
+    }
+    if (hasNaturalStockCompareIntent(goal)) {
+      const directory = stockData.listStocks
+        ? await stockData.listStocks(AbortSignal.timeout(3_000)).catch(() => undefined)
+        : undefined;
+      if (directory?.length) {
+        const resolved = resolveCompareStocksFromText(goal, directory);
+        if (resolved.kind === 'resolved') {
+          return { kind: 'stock_compare', preResolvedStocks: resolved.stocks };
+        }
+      } else {
+        const validCodes = [...new Set(
+          [...goal.matchAll(/(?<!\d)\d{6}(?!\d)/g)]
+            .map(match => match[0])
+            .filter(code => A_SHARE_CODE_PATTERN.test(code)),
+        )];
+        if (validCodes.length >= 2 && validCodes.length <= 4) {
+          return { kind: 'stock_compare', preResolvedStocks: validCodes.map(code => ({ code, name: code })) };
+        }
+      }
+    }
     if (isStockAnalysisCommand(goal)) {
       return { kind: 'stock_analysis' };
     }
@@ -420,6 +475,13 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
     case 'stock_analysis':
       return {
         initialDetail: '正在拉取公司档案、主营业务、估值财务、十大股东与最近公告目录...',
+        fallbackOnCardError: true,
+        allowCard: true,
+        sendTextAckWhenNoCard: false,
+      };
+    case 'stock_compare':
+      return {
+        initialDetail: '正在并发拉取多只标的的估值、财务、量价与主力资金数据...',
         fallbackOnCardError: true,
         allowCard: true,
         sendTextAckWhenNoCard: false,
