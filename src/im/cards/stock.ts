@@ -1,5 +1,21 @@
 import { escapeFeishuMarkdown, type CardJson, type StockCardEntry } from './shared.js';
 
+export interface StockListCardEventBadge {
+  label: string;
+  date: string;
+  isRisk?: boolean;
+}
+
+export interface StockListCardEntry extends StockCardEntry {
+  tags?: string[];
+  eventBadges?: StockListCardEventBadge[];
+}
+
+export interface StockListCardOptions {
+  filter?: string;
+  totalCount?: number;
+}
+
 export interface StockAmbiguousCardEntry {
   query: string;
   candidates: StockCardEntry[];
@@ -30,7 +46,29 @@ export interface StockImportPreviewCardInput {
 const PREVIEW_DISPLAY_LIMIT = 40;
 const STOCK_LIST_PAGE_SIZE = 30;
 
-export function buildStockListCard(stocks: StockCardEntry[], notice?: string, page = 1): CardJson {
+function formatStockRowMarkdown(stock: StockListCardEntry): string {
+  const titleLine = `**\`${stock.code}\`** ${escapeFeishuMarkdown(stock.name)}`;
+  const badgeTexts = (stock.eventBadges ?? []).map(badge =>
+    `${badge.isRisk ? '⚠️' : '📌'}${escapeFeishuMarkdown(badge.label)}(${escapeFeishuMarkdown(badge.date)})`,
+  );
+  const tagTexts = (stock.tags ?? []).map(tag => `🏷️${escapeFeishuMarkdown(tag)}`);
+  const metaParts = [...badgeTexts, ...tagTexts];
+  if (!metaParts.length) return titleLine;
+  return `${titleLine}\n${metaParts.join(' · ')}`;
+}
+
+export function buildStockListCard(
+  stocks: StockListCardEntry[],
+  notice?: string,
+  page = 1,
+  options?: StockListCardOptions,
+): CardJson {
+  const filter = options?.filter
+    ?.replace(/[\r\n\t\u0000-\u001f]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 32) || undefined;
+  const totalCount = options?.totalCount ?? stocks.length;
   const elements: Record<string, unknown>[] = [];
   if (notice) {
     elements.push({ tag: 'markdown', content: `> ${escapeFeishuMarkdown(notice)}` });
@@ -40,16 +78,38 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
   const safePage = Math.min(totalPages, Math.max(1, Math.trunc(Number.isFinite(page) ? page : 1)));
 
   if (!stocks.length) {
-    elements.push({
-      tag: 'markdown',
-      content: [
-        '个人股票清单为空。可通过以下任一方式添加（仅限 A 股）：',
-        '- 快捷命令：`/股票添加 贵州茅台 宁德时代` 或 `/股票添加 600519 000858`',
-        '- 自然语言：`把比亚迪加入自选清单`',
-        '- 自选股截图：私聊直接发送截图，或在群里 `@资讯助手` 并附截图 / 回复截图消息说「导入」',
-        '- 文件导入：发送 `.txt` / `.csv` / `.ebk` 自选股导出文件',
-      ].join('\n'),
-    });
+    if (filter) {
+      elements.push({
+        tag: 'markdown',
+        content: `未在当前自选股清单（共 ${totalCount} 只）中找到匹配 **${escapeFeishuMarkdown(filter)}** 的股票或状态。`,
+      });
+      elements.push({
+        tag: 'column_set',
+        flex_mode: 'none',
+        horizontal_spacing: '8px',
+        columns: [{
+          tag: 'column',
+          width: 'auto',
+          elements: [{
+            tag: 'button',
+            text: { tag: 'plain_text', content: '查看全部清单' },
+            type: 'default',
+            behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: 1, filter: '' } }],
+          }],
+        }],
+      });
+    } else {
+      elements.push({
+        tag: 'markdown',
+        content: [
+          '个人股票清单为空。可通过以下任一方式添加（仅限 A 股）：',
+          '- 快捷命令：`/股票添加 贵州茅台 宁德时代` 或 `/股票添加 600519 000858`',
+          '- 自然语言：`把比亚迪加入自选清单`',
+          '- 自选股截图：私聊直接发送截图，或在群里 `@CEO助理` / `@资讯助手` 并附截图 / 回复截图消息说「导入」',
+          '- 文件导入：发送 `.txt` / `.csv` / `.ebk` 自选股导出文件',
+        ].join('\n'),
+      });
+    }
   } else {
     const start = (safePage - 1) * STOCK_LIST_PAGE_SIZE;
     const pageStocks = stocks.slice(start, start + STOCK_LIST_PAGE_SIZE);
@@ -65,7 +125,7 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
             weight: 4,
             elements: [{
               tag: 'markdown',
-              content: `**\`${stock.code}\`** ${escapeFeishuMarkdown(stock.name)}`,
+              content: formatStockRowMarkdown(stock),
             }],
           },
           {
@@ -75,7 +135,15 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
               tag: 'button',
               text: { tag: 'plain_text', content: '删除' },
               type: 'danger',
-              behaviors: [{ type: 'callback', value: { action: 'stock_remove', code: stock.code, page: safePage } }],
+              behaviors: [{
+                type: 'callback',
+                value: {
+                  action: 'stock_remove',
+                  code: stock.code,
+                  page: safePage,
+                  ...(filter ? { filter } : {}),
+                },
+              }],
             }],
           },
         ],
@@ -92,7 +160,10 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
             tag: 'button',
             text: { tag: 'plain_text', content: '上一页' },
             type: 'default',
-            behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: safePage - 1 } }],
+            behaviors: [{
+              type: 'callback',
+              value: { action: 'stock_list_page', page: safePage - 1, ...(filter ? { filter } : {}) },
+            }],
           }],
         });
       }
@@ -113,7 +184,10 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
             tag: 'button',
             text: { tag: 'plain_text', content: '下一页' },
             type: 'default',
-            behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: safePage + 1 } }],
+            behaviors: [{
+              type: 'callback',
+              value: { action: 'stock_list_page', page: safePage + 1, ...(filter ? { filter } : {}) },
+            }],
           }],
         });
       }
@@ -125,17 +199,58 @@ export function buildStockListCard(stocks: StockCardEntry[], notice?: string, pa
       });
     }
     elements.push({ tag: 'hr' });
+    const footerColumns: Record<string, unknown>[] = [
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: '快捷操作：`/股票添加` · `/股票标签 <代码> +标签` · `/股票列表 回购`',
+        }],
+      },
+      {
+        tag: 'column',
+        width: 'auto',
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: '刷新状态' },
+          type: 'default',
+          behaviors: [{ type: 'callback', value: { action: 'stock_refresh_status' } }],
+        }],
+      },
+    ];
+    if (filter) {
+      footerColumns.push({
+        tag: 'column',
+        width: 'auto',
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: '查看全部' },
+          type: 'default',
+          behaviors: [{ type: 'callback', value: { action: 'stock_list_page', page: 1, filter: '' } }],
+        }],
+      });
+    }
     elements.push({
-      tag: 'markdown',
-      content: '快捷添加：`/股票添加 茅台 宁德时代`，或直接发送自选股截图 / `.txt` / `.csv` / `.ebk` 文件。',
+      tag: 'column_set',
+      flex_mode: 'stretch',
+      horizontal_spacing: '8px',
+      columns: footerColumns,
     });
   }
 
   const titleSuffix = totalPages > 1 ? `（第 ${safePage}/${totalPages} 页）` : '';
+  const headerTitle = filter
+    ? `个人股票清单 · 筛选「${filter}」（${stocks.length}/${totalCount} 只）${titleSuffix}`
+    : `个人股票清单 · 共 ${stocks.length} 只${titleSuffix}`;
+  const summaryText = filter
+    ? `个人股票清单筛选「${filter}」：${stocks.length}/${totalCount} 只`
+    : `个人股票清单：共 ${stocks.length} 只`;
   return {
     schema: '2.0',
-    config: { update_multi: true, summary: { content: `个人股票清单：共 ${stocks.length} 只` } },
-    header: { template: 'blue', title: { tag: 'plain_text', content: `个人股票清单 · 共 ${stocks.length} 只${titleSuffix}` } },
+    config: { update_multi: true, summary: { content: summaryText } },
+    header: { template: 'blue', title: { tag: 'plain_text', content: headerTitle } },
     body: { direction: 'vertical', vertical_spacing: '12px', elements },
   };
 }

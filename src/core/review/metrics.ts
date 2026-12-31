@@ -1,4 +1,6 @@
-import type { AkResult, DailyStockFlow, Stock } from '../market/types.js';
+import type { AkResult, DailyStockFlow } from '../market/types.js';
+import { getActiveStockEvents } from '../stocks/events.js';
+import type { WatchlistStock } from '../stocks/store.js';
 
 export interface QuoteBar {
   date: string;
@@ -29,6 +31,8 @@ export interface WatchlistStockReview {
   netFlowYuan?: number;
   position20d?: 'high' | 'low' | 'normal';
   flags: string[];
+  recentEvents?: string[];
+  manualTags?: string[];
 }
 
 export interface WatchlistReviewSummary {
@@ -98,11 +102,14 @@ function pctChange(current: number, base: number | undefined): number | undefine
 }
 
 export function buildStockReview(
-  stock: Stock,
+  stock: WatchlistStock,
   ths: DailyStockFlow | undefined,
   bars: QuoteBar[],
   today: string,
+  now = Date.now(),
 ): WatchlistStockReview {
+  const recentEvents = getActiveStockEvents(stock.events, now, 2).map(event => `${event.label}(${event.date.slice(5)})`);
+  const manualTags = stock.tags?.length ? [...stock.tags] : [];
   if (!ths && !bars.length) {
     return {
       code: stock.code,
@@ -110,6 +117,8 @@ export function buildStockReview(
       source: 'unavailable',
       dataDate: today,
       flags: [],
+      ...(recentEvents.length ? { recentEvents } : {}),
+      ...(manualTags.length ? { manualTags } : {}),
     };
   }
 
@@ -200,6 +209,8 @@ export function buildStockReview(
     ...(netFlowYuan !== undefined ? { netFlowYuan } : {}),
     ...(position20d !== undefined ? { position20d } : {}),
     flags,
+    ...(recentEvents.length ? { recentEvents } : {}),
+    ...(manualTags.length ? { manualTags } : {}),
   };
 }
 
@@ -324,7 +335,12 @@ export function renderWatchlistReviewData(summary: WatchlistReviewSummary): stri
       lines.push(`- 领跌前${summary.topLosers.length}：${summary.topLosers.map(item => `${escapeMarkdownName(item.name)}(${formatSignedPct(item.changePct)})`).join('、')}`);
     }
     for (const item of summary.flagged.slice(0, 8)) {
-      lines.push(`- 异动 **${escapeMarkdownName(item.name)}** \`${item.code}\`：${item.flags.join('、')}（当日 ${formatSignedPct(item.changePct)}）`);
+      const statusParts = [
+        ...(item.recentEvents ?? []),
+        ...(item.manualTags ?? []).map(tag => `#${tag}`),
+      ];
+      const statusTag = statusParts.length ? ` ｜ 近期状态：${statusParts.join('、')}` : '';
+      lines.push(`- 异动 **${escapeMarkdownName(item.name)}** \`${item.code}\`：${item.flags.join('、')}（当日 ${formatSignedPct(item.changePct)}）${statusTag}`);
     }
   }
 
@@ -343,7 +359,12 @@ export function renderWatchlistReviewData(summary: WatchlistReviewSummary): stri
       if (item.change20dPct !== undefined) parts.push(`20日 ${formatSignedPct(item.change20dPct)}`);
       const fallbackTag = item.source === 'quote_fallback' ? ` [${item.dataDate} 日线]` : '';
       const flagTag = item.flags.length ? ` ｜ ${item.flags.join('、')}` : '';
-      lines.push(`- **${escapeMarkdownName(item.name)}** \`${item.code}\`${fallbackTag}：${parts.join('｜')}${flagTag}`);
+      const statusParts = [
+        ...(item.recentEvents ?? []),
+        ...(item.manualTags ?? []).map(tag => `#${tag}`),
+      ];
+      const statusTag = statusParts.length ? ` ｜ 状态：${statusParts.join('、')}` : '';
+      lines.push(`- **${escapeMarkdownName(item.name)}** \`${item.code}\`${fallbackTag}：${parts.join('｜')}${flagTag}${statusTag}`);
     }
   }
 

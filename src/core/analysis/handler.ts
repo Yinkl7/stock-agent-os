@@ -1,9 +1,11 @@
 import { relative } from 'node:path';
 import { z } from 'zod';
 import type { BotConfig } from '../../app/config.js';
+import { collectNotices } from '../market/notice-slots.js';
 import { stockChoices } from '../market/stock-data.js';
 import type { AkResult, Notice, Stock, StockAnalysisSnapshot, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
+import { recordWatchlistEventsFromNotices } from '../stocks/status-refresh.js';
 import type { StockListStore } from '../stocks/store.js';
 import { delayAbortable } from '../utils/abort.js';
 import { formatShanghaiDate } from '../utils/date.js';
@@ -47,7 +49,8 @@ function extractNotices(result: AkResult | undefined): {
   transientError: boolean;
 } {
   if (!result) return { notices: [], status: 'error', errorReason: '接口无返回', transientError: true };
-  const valid = (result.noticeSlots ?? [])
+  const slots = result.noticeSlots ?? (result.rows.length ? collectNotices(result.rows, result.code) : []);
+  const valid = slots
     .filter((slot): slot is { kind: 'valid'; row: Notice } => slot.kind === 'valid')
     .map(slot => slot.row)
     .slice(0, 10);
@@ -296,6 +299,14 @@ export async function runStockAnalysis(params: {
 
   const watchlist = watchlistRes.status === 'fulfilled' ? watchlistRes.value : [];
   const inWatchlist = watchlist.some(item => item.code === stock.code);
+  if (inWatchlist && noticeExtracted.status !== 'error') {
+    await recordWatchlistEventsFromNotices(
+      stockStore,
+      new Map([[stock.code, noticeExtracted.notices]]),
+      now,
+      [stock.code],
+    );
+  }
 
   const stage1Markdown = renderStageOneMarkdown(snapshot, noticeExtracted.notices, noticeExtracted.status, {
     inWatchlist,

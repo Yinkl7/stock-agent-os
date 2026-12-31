@@ -11,9 +11,16 @@ import { announcementOptions, isStockDataRequest, parseStockDataRequest } from '
 import type { Stock, StockDataClient } from './market/types.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest } from './review/index.js';
 import type { ScheduleItem } from './schedule/store.js';
+import { isStockStatusRefreshCommand } from './stocks/events.js';
 import { isUsDailyReportCommand, isUsDailyReportRequest } from './us-report/index.js';
 
-export type ForcedTaskKind = 'list_announcements' | 'watchlist_review' | 'us_daily_report' | 'stock_analysis' | 'direct_notice';
+export type ForcedTaskKind =
+  | 'list_announcements'
+  | 'watchlist_review'
+  | 'us_daily_report'
+  | 'stock_analysis'
+  | 'direct_notice'
+  | 'stock_status_refresh';
 
 export type ResolvedTask =
   | { kind: 'rejected'; message: string; summary: string }
@@ -23,6 +30,7 @@ export type ResolvedTask =
   | { kind: 'watchlist_review' }
   | { kind: 'us_daily_report' }
   | { kind: 'stock_analysis'; preResolvedStock?: Stock }
+  | { kind: 'stock_status_refresh' }
   | { kind: 'dispatch' };
 
 export type RunnableTask = Exclude<ResolvedTask, { kind: 'rejected' }>;
@@ -65,6 +73,8 @@ export function isWatchlistNoticeScope(text: string): boolean {
 export function isAnnouncementSlashCommand(text: string): boolean {
   return ANNOUNCEMENT_SLASH_PATTERN.test(text.trim());
 }
+
+export { isStockStatusRefreshCommand };
 
 export type AnnouncementSlashParseResult =
   | { kind: 'list_announcements'; goal: string }
@@ -121,6 +131,7 @@ export type LeaderSlashForward =
     goal: string;
     label: string;
     directNoticeQuery?: AnnouncementQuery;
+    fallbackToSelf?: boolean;
   }
   | {
     kind: 'invalid';
@@ -167,6 +178,16 @@ export function resolveLeaderSlashForward(text: string): LeaderSlashForward | un
       goal: parsed.goal,
       label: parsed.kind === 'list_announcements' ? '清单公告' : '个股公告',
       ...(parsed.kind === 'direct_notice' ? { directNoticeQuery: parsed.query } : {}),
+    };
+  }
+  if (isStockStatusRefreshCommand(trimmed)) {
+    return {
+      kind: 'forward',
+      targetBotId: 'news-assistant',
+      forceKind: 'stock_status_refresh',
+      goal: trimmed,
+      label: '自选股状态刷新',
+      fallbackToSelf: true,
     };
   }
   return undefined;
@@ -262,6 +283,13 @@ export async function resolveTaskRoute(params: {
   const { botId, goal, requesterOpenId, botOwnerOpenId, enforceOwner, forceKind, directNoticeQuery, stockData } = params;
   const news = botId === 'news-assistant';
   if (forceKind === 'stock_analysis') return { kind: 'stock_analysis' };
+  const statusRefresh = forceKind === 'stock_status_refresh' || (news && isStockStatusRefreshCommand(goal));
+  if (statusRefresh) {
+    if (enforceOwner && (!botOwnerOpenId || requesterOpenId !== botOwnerOpenId)) {
+      return { kind: 'rejected', message: '你的 Open ID 尚未配置为股票负责人，无法刷新个人股票清单状态。', summary: '无权限' };
+    }
+    return { kind: 'stock_status_refresh' };
+  }
   if (forceKind === 'direct_notice') {
     const resolvedDirect = directNoticeQuery ?? parseStockDataRequest(goal);
     if (resolvedDirect?.kind === 'notices' && resolvedDirect.targets.length) {
@@ -374,6 +402,13 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
     case 'list_notice':
       return {
         initialDetail: '正在查询公告，稍后将核对官方原文并生成摘要。',
+        fallbackOnCardError: true,
+        allowCard: true,
+        sendTextAckWhenNoCard: false,
+      };
+    case 'stock_status_refresh':
+      return {
+        initialDetail: '正在并发拉取自选股近期公告并更新事件状态…',
         fallbackOnCardError: true,
         allowCard: true,
         sendTextAckWhenNoCard: false,

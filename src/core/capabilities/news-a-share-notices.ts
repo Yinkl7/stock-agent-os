@@ -5,7 +5,9 @@ import {
   type AnnouncementCollectionResult,
 } from '../announcements/index.js';
 import { announcementOptions, parseStockDataRequest } from '../market/stock-data.js';
+import type { Notice } from '../market/types.js';
 import type { EvidenceItem, MemberExecutionResult } from '../protocol.js';
+import { recordWatchlistEventsFromNotices } from '../stocks/status-refresh.js';
 import { isWatchlistNoticeScope, sanitizeNoticeQuery } from '../task-router.js';
 import {
   clipSummary,
@@ -29,12 +31,13 @@ export function resolveNoticeContext(input: MemberExecutionInput): { combinedGoa
     }
     const clean = buildCleanNoticeSubQuery(candidate);
     const parsed = clean ? parseStockDataRequest(clean) : undefined;
-    if ((parsed?.kind === 'notices' && parsed.targets.length > 0) || (candidate.includes('公告') && extractValidStockCodes(candidate).length > 0)) {
+    const codesInClean = clean ? extractValidStockCodes(clean) : [];
+    if ((parsed?.kind === 'notices' && parsed.targets.length > 0) || (candidate.includes('公告') && codesInClean.length > 0)) {
       return { combinedGoal: candidate, subGoal: clean };
     }
   }
   const combinedGoal = `${input.goal} ${input.taskText}`.trim();
-  return { combinedGoal, subGoal: buildCleanNoticeSubQuery(combinedGoal) };
+  return { combinedGoal, subGoal: buildCleanNoticeSubQuery(combinedGoal) || combinedGoal };
 }
 
 export async function runAShareNoticesCapability(
@@ -64,6 +67,11 @@ export async function runAShareNoticesCapability(
   );
   const fetchedAt = formatBeijingTime(input.now);
   let collected: AnnouncementCollectionResult | undefined;
+  const observedNotices = new Map<string, Notice[]>();
+  const observeNotices = (code: string, notices: Notice[]) => {
+    const existing = observedNotices.get(code) ?? [];
+    observedNotices.set(code, [...existing, ...notices]);
+  };
 
   if (watchlistScope) {
     const watchlistText = await runWatchlistAnnouncements(
@@ -79,6 +87,8 @@ export async function runAShareNoticesCapability(
           input.onProgress,
           input.announcementConcurrency,
           list,
+          undefined,
+          observeNotices,
         );
         return collected.renderedText;
       },
@@ -106,7 +116,8 @@ export async function runAShareNoticesCapability(
           degradedReason: 'invalid_notice_options',
         };
       }
-      const codes = extractValidStockCodes(subGoal);
+      const subGoalCodes = extractValidStockCodes(subGoal);
+      const codes = subGoalCodes.length ? subGoalCodes : extractValidStockCodes(combinedGoal);
       const opts = announcementOptions(subGoal) ?? announcementOptions(input.goal);
       const explicitLimitMatch = /最近\s*([1-9]\d*)\s*条/u.exec(subGoal) ?? /最近\s*([1-9]\d*)\s*条/u.exec(input.goal);
       const fallbackLimit = explicitLimitMatch ? Math.min(10, Number(explicitLimitMatch[1])) : undefined;
@@ -138,6 +149,9 @@ export async function runAShareNoticesCapability(
         input.signal,
         input.onProgress,
         input.announcementConcurrency,
+        undefined,
+        undefined,
+        observeNotices,
       );
     } catch (error) {
       input.signal.throwIfAborted();
@@ -150,6 +164,7 @@ export async function runAShareNoticesCapability(
       };
     }
   }
+  await recordWatchlistEventsFromNotices(input.stockStore, observedNotices, input.now);
 
   const summarized = collected.items
     .filter(item => item.status === 'summarized' && item.article && item.summary)

@@ -68,6 +68,8 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     netFlowYuan: item.netFlowYuan,
     amountYuan: item.amountYuan,
     flags: item.flags,
+    ...(item.recentEvents?.length ? { recentEvents: item.recentEvents } : {}),
+    ...(item.manualTags?.length ? { manualTags: item.manualTags } : {}),
   }));
 
   const payload = {
@@ -173,7 +175,7 @@ export async function runWatchlistReview(params: {
 
   const barsByCode = new Map(quoteResults.map(result => [result.code ?? result.target, extractQuoteBars(result)]));
   const quoteAvailable = [...barsByCode.values()].some(bars => bars.length > 0);
-  const reviews = stocks.map(stock => buildStockReview(stock, flowMap.get(stock.code), barsByCode.get(stock.code) ?? [], today));
+  const reviews = stocks.map(stock => buildStockReview(stock, flowMap.get(stock.code), barsByCode.get(stock.code) ?? [], today, now));
   const summary = summarizeWatchlistReview(reviews, today, thsAvailable, quoteAvailable);
 
   if (summary.covered === 0 && summary.staleItems.length === 0) {

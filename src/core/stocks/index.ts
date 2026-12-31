@@ -8,12 +8,24 @@ import type { TaskSessionManager } from '../task-session.js';
 import { handleStockCardAction } from './card-actions.js';
 import { StockDirectory } from './directory.js';
 import { StockImportDraftStore } from './draft-store.js';
+import { isStockStatusRefreshCommand } from './events.js';
 import { handleNaturalStockRequest, handleStockCommand } from './handler.js';
 import { handleStockMediaImport } from './media-import.js';
 import { parseNaturalStockIntent } from './parsers.js';
 import { StockListStore } from './store.js';
 
-export { StockListStore } from './store.js';
+export {
+  classifyNoticeEvent,
+  classifyNoticeEvents,
+  isStockStatusRefreshCommand,
+  matchesStockFilter,
+  sanitizeStockFilter,
+  toStockListCardEntries,
+  type StockEventStatus,
+  type StockEventType,
+} from './events.js';
+export { recordWatchlistEventsFromNotices, runWatchlistStatusRefresh } from './status-refresh.js';
+export { StockListStore, type WatchlistStock } from './store.js';
 
 export class StockModule {
   readonly store: StockListStore;
@@ -58,6 +70,9 @@ export class StockModule {
     replyCard?: (card: CardJson) => Promise<string>;
   }): Promise<boolean> {
     const { message, ownerOpenId, respond, replyCard } = params;
+    if (isStockStatusRefreshCommand(message.text)) {
+      return false;
+    }
     if (message.text.startsWith('/股票')) {
       await handleStockCommand({
         message,

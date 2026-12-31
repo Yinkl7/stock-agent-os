@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
-import { buildStockDataCard } from '../im/card.js';
+import { buildStockDataCard, buildStockListCard } from '../im/card.js';
 import { runStockAnalysis } from './analysis/index.js';
 import {
   type AnnouncementReaderPort,
@@ -11,13 +11,18 @@ import {
 } from './announcements/index.js';
 import { runDispatchLoop } from './dispatch.js';
 import { queryStockData } from './market/stock-data.js';
-import type { Stock, StockDataClient } from './market/types.js';
+import type { Notice, Stock, StockDataClient } from './market/types.js';
 import { executeMemberCapability } from './member-capabilities.js';
 import { renderEvidenceBundle } from './news.js';
 import type { SearchReport } from './news.js';
 import type { EvidenceBundle, RunAi, TaskExecutionResult } from './protocol.js';
 import { runWatchlistReview } from './review/index.js';
-import type { StockModule } from './stocks/index.js';
+import {
+  recordWatchlistEventsFromNotices,
+  runWatchlistStatusRefresh,
+  toStockListCardEntries,
+  type StockModule,
+} from './stocks/index.js';
 import type { RunnableTask } from './task-router.js';
 import { failureDetails, type DeliveryChannel, type TaskSession } from './task-session.js';
 import { runUsDailyReport } from './us-report/index.js';
@@ -247,10 +252,50 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
       });
     }
 
+    case 'stock_status_refresh': {
+      ctx.setStage('stock_status_refresh');
+      const timeoutMs = Math.min(ctx.config.cliTimeoutMs, 180_000);
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), timeoutMs);
+      const signal = AbortSignal.any([ctx.session.signal, deadline.signal]);
+      try {
+        const result = await runWatchlistStatusRefresh({
+          stockStore: ctx.stocks.store,
+          stockData: ctx.stockData,
+          now: ctx.now,
+          signal,
+          concurrency: ctx.config.announcementConcurrency,
+          onProgress: detail => ctx.session.setDetail(detail),
+        });
+        ctx.session.signal.throwIfAborted();
+        ctx.setStage('final_reply');
+        if (result.status === 'success' && !result.emptyWatchlist) {
+          await ctx.session.finishWithCard(
+            buildStockListCard(toStockListCardEntries(result.stocks, ctx.now), result.summaryNotice),
+            result.fallbackText,
+          );
+        } else {
+          await ctx.finish(result.fallbackText);
+        }
+        return { status: result.status, summary: result.summaryNotice };
+      } catch (error) {
+        ctx.session.signal.throwIfAborted();
+        const msg = deadline.signal.aborted
+          ? '自选股状态刷新超时，请稍后重试。'
+          : '自选股状态刷新失败，请检查 AKTools 服务是否已启动。';
+        console.error(`[任务 ${ctx.taskId}] 状态刷新失败 ${failureDetails(error)}`);
+        await ctx.finish(msg);
+        return { status: 'failed', summary: msg };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     case 'direct_notice':
     case 'list_notice': {
       ctx.setStage('announcement');
       const resolvedNoticeStocks = new Map<string, Stock>();
+      const observedNotices = new Map<string, Notice[]>();
       const direct = task.kind === 'direct_notice' ? task.query : undefined;
       const named = task.kind === 'list_notice' ? task.namedTargets : undefined;
       return runBoundedTask({
@@ -272,10 +317,15 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
             ctx.config.announcementConcurrency,
             list,
             direct ? stock => { resolvedNoticeStocks.set(stock.code, stock); } : undefined,
+            (code, notices) => {
+              const existing = observedNotices.get(code) ?? [];
+              observedNotices.set(code, [...existing, ...notices]);
+            },
           );
           const answer = direct
             ? await query(direct)
             : await runWatchlistAnnouncements(ctx.goal, ctx.stocks.store, query, named);
+          await recordWatchlistEventsFromNotices(ctx.stocks.store, observedNotices, ctx.now);
           return {
             status: 'success',
             answer,

@@ -1,4 +1,4 @@
-import type { AkResult, Stock, StockDataClient } from '../market/types.js';
+import type { AkResult, Notice, Stock, StockDataClient } from '../market/types.js';
 import { selectNotices } from './candidates.js';
 import { stockChoices } from '../market/stock-data.js';
 import type { AnnouncementReaderPort, AnnouncementReadResult } from './reader.js';
@@ -59,6 +59,7 @@ export async function collectAnnouncements(
   concurrency = 2,
   list?: ReadonlyMap<string, string>,
   onResolved?: (stock: Stock) => void,
+  onNoticesObserved?: (code: string, notices: Notice[]) => void,
 ): Promise<AnnouncementCollectionResult> {
   const requestedCount = Math.min(10, Math.max(1, query.limit ?? 10));
   const input = query.range ? query : { ...query, limit: requestedCount };
@@ -117,6 +118,9 @@ export async function collectAnnouncements(
       continue;
     }
     if (result.status === 'empty') {
+      if (/^\d{6}$/.test(stockCode)) {
+        onNoticesObserved?.(stockCode, []);
+      }
       empty++;
       blocks.push(`## ${label}\n未找到符合条件的公告。`);
       stockIssues.push({ target: result.target, label, kind: 'empty', reason: `${label} 未找到符合条件的公告` });
@@ -133,10 +137,16 @@ export async function collectAnnouncements(
       continue;
     }
     if (!selected.length) {
+      if (/^\d{6}$/.test(stockCode)) {
+        onNoticesObserved?.(stockCode, []);
+      }
       empty++;
       blocks.push(`## ${label}\n未找到符合条件的公告，共核实 0 条公告。`);
       stockIssues.push({ target: result.target, label, kind: 'empty', reason: `${label} 未找到符合条件的公告` });
       continue;
+    }
+    if (/^\d{6}$/.test(stockCode)) {
+      onNoticesObserved?.(stockCode, selected.flatMap(slot => (slot.kind === 'valid' ? [slot.row] : [])));
     }
     found++;
     let completed = 0, readFailed = 0, summaryFailed = 0, invalid = 0;
@@ -260,7 +270,8 @@ export async function answerAnnouncements(
   concurrency = 2,
   list?: ReadonlyMap<string, string>,
   onResolved?: (stock: Stock) => void,
+  onNoticesObserved?: (code: string, notices: Notice[]) => void,
 ): Promise<string> {
-  const result = await collectAnnouncements(query, client, reader, summarize, signal, progress, concurrency, list, onResolved);
+  const result = await collectAnnouncements(query, client, reader, summarize, signal, progress, concurrency, list, onResolved, onNoticesObserved);
   return result.renderedText;
 }

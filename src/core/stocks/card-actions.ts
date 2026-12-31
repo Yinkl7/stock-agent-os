@@ -11,6 +11,7 @@ import type {
   StockImportDraftStore,
   StockImportPreviewDraft,
 } from './draft-store.js';
+import { matchesStockFilter, sanitizeStockFilter, toStockListCardEntries } from './events.js';
 import type { StockListStore } from './store.js';
 
 export function toPreviewCard(draft: StockImportPreviewDraft, notice?: string): CardJson {
@@ -76,21 +77,58 @@ export async function handleStockCardAction(
 
   if (cardAction === 'stock_list_page') {
     const page = parsePageNumber(action.value.page);
-    const current = await stocks.list();
-    return { card: { type: 'raw', data: buildStockListCard(current, undefined, page) } };
+    const filter = sanitizeStockFilter(action.value.filter);
+    try {
+      const all = await stocks.list();
+      const now = Date.now();
+      const filtered = filter ? all.filter(stock => matchesStockFilter(stock, filter, now)) : all;
+      return {
+        card: {
+          type: 'raw',
+          data: buildStockListCard(
+            toStockListCardEntries(filtered, now),
+            undefined,
+            page,
+            filter ? { filter, totalCount: all.length } : undefined,
+          ),
+        },
+      };
+    } catch (error) {
+      console.error(`[股票清单] 分页读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return { toast: { type: 'error', content: '股票清单读取失败，请检查清单文件。' } };
+    }
   }
 
   if (cardAction === 'stock_remove') {
     const code = typeof action.value.code === 'string' ? action.value.code.trim() : '';
     if (!code) return { toast: { type: 'error', content: '无效的股票代码。' } };
     const page = parsePageNumber(action.value.page);
-    const status = await stocks.remove(code);
-    const updated = await stocks.list();
-    const toast = status === 'removed'
-      ? { type: 'success' as const, content: `已删除 ${code}` }
-      : { type: 'warning' as const, content: `清单中已无 ${code}` };
-    const notice = status === 'removed' ? `已从清单中删除 \`${code}\`` : `清单中已不包含 \`${code}\``;
-    return { toast, card: { type: 'raw', data: buildStockListCard(updated, notice, page) } };
+    const filter = sanitizeStockFilter(action.value.filter);
+    try {
+      const status = await stocks.remove(code);
+      const all = await stocks.list();
+      const now = Date.now();
+      const filtered = filter ? all.filter(stock => matchesStockFilter(stock, filter, now)) : all;
+      const toast = status === 'removed'
+        ? { type: 'success' as const, content: `已删除 ${code}` }
+        : { type: 'warning' as const, content: `清单中已无 ${code}` };
+      const notice = status === 'removed' ? `已从清单中删除 \`${code}\`` : `清单中已不包含 \`${code}\``;
+      return {
+        toast,
+        card: {
+          type: 'raw',
+          data: buildStockListCard(
+            toStockListCardEntries(filtered, now),
+            notice,
+            page,
+            filter ? { filter, totalCount: all.length } : undefined,
+          ),
+        },
+      };
+    } catch (error) {
+      console.error(`[股票清单] 删除保存失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return { toast: { type: 'error', content: '股票清单读取或保存失败，请检查清单文件。' } };
+    }
   }
 
   if (cardAction === 'stock_quick_add') {

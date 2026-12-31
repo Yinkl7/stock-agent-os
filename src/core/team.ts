@@ -207,7 +207,8 @@ export class Team {
       return;
     }
     if (leaderForward?.kind === 'forward') {
-      const targetBot = this.bots.get(leaderForward.targetBotId);
+      const targetBot = this.bots.get(leaderForward.targetBotId)
+        ?? (leaderForward.fallbackToSelf ? bot : undefined);
       if (!targetBot) {
         await this.reply(botId, message.messageId, `${leaderForward.targetBotId} 机器人未启用，无法执行${leaderForward.label}。`);
         return;
@@ -306,6 +307,7 @@ export class Team {
     scheduleName?: string;
     cardBotId?: string;
     preAcquiredReleaseSlot?: () => void;
+    skipRefreshLockCheck?: boolean;
     parentId?: string;
   }): Promise<TaskExecutionResult> {
     const {
@@ -322,6 +324,7 @@ export class Team {
       scheduleName,
       cardBotId,
       preAcquiredReleaseSlot,
+      skipRefreshLockCheck = false,
       parentId,
     } = params;
     const botId = bot.id;
@@ -357,8 +360,21 @@ export class Team {
       ? await this.fetchReplyContext(sessionBotId, parentId)
       : undefined;
 
+    let acquiredRefreshLock = false;
+    if (route.kind === 'stock_status_refresh' && !skipRefreshLockCheck) {
+      if (this.pendingQuickActions.has('stock_refresh_status')) {
+        preAcquiredReleaseSlot?.();
+        await delivery.sendText('自选股状态正在刷新中，请勿重复操作。')
+          .catch(err => this.logReplyFailure(`bot=${botId}`, 'refresh_busy', err));
+        return { status: 'skipped', summary: '状态刷新正在进行中' };
+      }
+      this.pendingQuickActions.add('stock_refresh_status');
+      acquiredRefreshLock = true;
+    }
+
     const releaseSlot = preAcquiredReleaseSlot ?? this.acquireSlot();
     if (!releaseSlot) {
+      if (acquiredRefreshLock) this.pendingQuickActions.delete('stock_refresh_status');
       const limit = this.maxConcurrentTasks;
       const busyText = scheduled
         ? `定时任务「${scheduleName ?? cardTitle}」已跳过：当前已有 ${limit} 个任务正在执行。`
@@ -372,7 +388,7 @@ export class Team {
     const useCard = presentation.allowCard
       && delivery.sendCard !== undefined
       && delivery.updateCard !== undefined
-      && (scheduled || bot.defaultCli === 'claude');
+      && (scheduled || bot.defaultCli === 'claude' || route.kind === 'stock_status_refresh');
     const session = this.sessions.create({
       taskId,
       botId: sessionBotId,
@@ -454,6 +470,7 @@ export class Team {
     } finally {
       session.dispose();
       releaseSlot();
+      if (acquiredRefreshLock) this.pendingQuickActions.delete('stock_refresh_status');
       console.info(`[任务 ${taskId}] 结束 bot=${botId}`);
     }
   }
@@ -530,6 +547,55 @@ export class Team {
           type: 'success',
           content: isAnalyze ? `已发起 ${code} 深度分析` : `已发起 ${code} 近期公告查询`,
         },
+      };
+    }
+
+    if (quickAction === 'stock_refresh_status') {
+      if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
+        return { toast: { type: 'error', content: '只有股票负责人可以刷新自选股状态。' } };
+      }
+      const dedupeKey = 'stock_refresh_status';
+      if (this.pendingQuickActions.has(dedupeKey)) {
+        return { toast: { type: 'warning', content: '自选股状态正在刷新中，请勿重复点击。' } };
+      }
+      const targetBot = this.bots.get('news-assistant') ?? this.bots.get(botId);
+      if (!targetBot) {
+        return { toast: { type: 'warning', content: '当前未找到可用的执行机器人。' } };
+      }
+      const releaseSlot = this.acquireSlot();
+      if (!releaseSlot) {
+        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
+      }
+      this.pendingQuickActions.add(dedupeKey);
+      const delivery: DeliveryChannel = {
+        sendText: text => this.reply(botId, action.messageId, text),
+        ...(this.cards ? {
+          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
+          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
+        } : {}),
+      };
+      void this.runTask({
+        bot: targetBot,
+        cardBotId: botId,
+        goal: '/股票刷新状态',
+        requesterOpenId: action.operatorOpenId,
+        cardTitle: '自选股状态刷新',
+        scheduled: false,
+        now: Date.now(),
+        delivery,
+        enforceOwnerForListNotice: true,
+        forceKind: 'stock_status_refresh',
+        preAcquiredReleaseSlot: releaseSlot,
+        skipRefreshLockCheck: true,
+      })
+        .catch(err => this.logReplyFailure(`bot=${botId}`, 'stock_refresh_status_task', err))
+        .finally(() => {
+          releaseSlot();
+          this.pendingQuickActions.delete(dedupeKey);
+        });
+      return {
+        toast: { type: 'success', content: '已开始刷新自选股近期状态' },
       };
     }
 

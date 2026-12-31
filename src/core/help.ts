@@ -6,6 +6,7 @@ import { buildScheduleListCardForStore } from './schedule/handler.js';
 import type { ScheduleRunner } from './schedule/runner.js';
 import type { ScheduleStore } from './schedule/store.js';
 import { STOCK_HELP } from './stocks/handler.js';
+import { toStockListCardEntries } from './stocks/events.js';
 import type { StockListStore } from './stocks/store.js';
 
 export type HelpTopic = 'overview' | 'stocks' | 'schedule' | 'notice';
@@ -41,7 +42,8 @@ const OVERVIEW_SECTIONS: HelpCardSection[] = [
   {
     title: '3. 个人 A 股清单与快捷导入（向 CEO 助理或资讯助手发送）',
     items: [
-      '交互管理：`/股票列表` 查看卡片（支持分页与一键删除）；`/股票添加 600519 000858` 或 `/股票添加 茅台、宁德时代`',
+      '交互管理：`/股票列表` 查看卡片（支持近期事件状态、手动标签、分页与一键删除）；`/股票列表 回购` 按状态/标签筛选；`/股票添加 600519 000858`',
+      '状态与标签：`/股票标签 600519 +高股息观察 -短线` 管理主观标签，`/股票刷新状态`（或清单卡片「刷新状态」）一键更新近期回购/分红/重组/减持/风险等公告状态',
       '自然语言：「把宁德时代、比亚迪加入清单」「从清单移除 000858」「查看我的股票清单」',
       '截图与文件：私聊直发或群里 `@机器人` 附带/回复截图或 `.txt`/`.csv`/`.ebk` 文件，识别期间可终止并确认预览卡片后入库',
       '一键加股与追查：查询个股结果卡片底部自动附带「加入清单」「深度分析」「查近期公告」快捷按钮',
@@ -153,7 +155,7 @@ export async function handleHelpCardAction(params: {
       const list = await params.stocks.list();
       return {
         toast: { type: 'success', content: `个人股票清单（${list.length} 只）` },
-        card: { type: 'raw', data: buildStockListCard(list) },
+        card: { type: 'raw', data: buildStockListCard(toStockListCardEntries(list)) },
       };
     } catch (error) {
       console.error(`[帮助卡片] 股票清单读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);

@@ -15,4 +15,7 @@ export {
   type StockAmbiguousCardEntry,
   type StockDisambiguateCardInput,
   type StockImportPreviewCardInput,
+  type StockListCardEntry,
+  type StockListCardEventBadge,
+  type StockListCardOptions,
 } from './cards/stock.js';

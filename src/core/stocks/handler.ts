@@ -4,13 +4,22 @@ import type { Stock } from '../market/types.js';
 import { toDisambiguateCard } from './card-actions.js';
 import { normalizeStockName, StockDirectory } from './directory.js';
 import type { StockImportDraftStore } from './draft-store.js';
-import { parseBatchStockInput, type NaturalStockIntent } from './parsers.js';
+import {
+  formatStockStatusText,
+  matchesStockFilter,
+  parseStockTagCommandArgs,
+  sanitizeStockFilter,
+  toStockListCardEntries,
+} from './events.js';
+import { normalizeAShareCode, parseBatchStockInput, type NaturalStockIntent } from './parsers.js';
 import { checkOwner, formatStockTags } from './shared.js';
 import type { StockListStore } from './store.js';
 
 export const STOCK_HELP = [
   '个人股票清单支持以下管理方式（可发送给 CEO 助理或资讯助手，仅限 A 股，需配置为 OWNER_OPEN_ID）：',
-  '- 查看清单：`/股票列表`（支持分页与卡片内直接删除）',
+  '- 查看与筛选：`/股票列表`（卡片展示近期公告状态、手动标签，支持分页、一键删除与「刷新状态」）；`/股票列表 回购` 或 `/股票列表 有状态` 按状态/标签筛选',
+  '- 手动标签：`/股票标签 <代码或名称> +标签 / -标签`（如 `/股票标签 600519 +高股息观察`、`/股票标签 600519 清空`）',
+  '- 状态刷新：`/股票刷新状态`（并发批量拉取自选股近期公告状态，支持进度终止与过期清理）',
   '- 批量添加：`/股票添加 600519 贵州茅台`、`/股票添加 600519 000858` 或 `/股票添加 茅台、宁德时代`',
   '- 删除股票：`/股票删除 600519` 或 `/股票删除 贵州茅台`',
   '- 自然语言：对 CEO 助理或资讯助手说「把宁德时代、比亚迪加入清单」或「从清单移除 000858」',
@@ -22,19 +31,97 @@ async function respondStockList(
   stocks: StockListStore,
   respond: (text: string) => Promise<void>,
   replyCard?: (card: CardJson) => Promise<string>,
+  filter?: string,
 ): Promise<void> {
-  const list = await stocks.list();
+  const all = await stocks.list();
+  const cleanFilter = sanitizeStockFilter(filter) || undefined;
+  const now = Date.now();
+  const matched = cleanFilter ? all.filter(stock => matchesStockFilter(stock, cleanFilter, now)) : all;
   if (replyCard) {
     try {
-      await replyCard(buildStockListCard(list));
+      await replyCard(buildStockListCard(
+        toStockListCardEntries(matched, now),
+        undefined,
+        1,
+        cleanFilter ? { filter: cleanFilter, totalCount: all.length } : undefined,
+      ));
       return;
     } catch {
       console.warn('[飞书] 股票清单卡片发送失败，改用文字回复');
     }
   }
-  await respond(list.length
-    ? `当前股票清单共 ${list.length} 只\n${list.map(stock => `- ${stock.code} ${stock.name}`).join('\n')}`
-    : '股票清单为空，可用 /股票添加 <代码> <名称> 添加股票。');
+  if (!all.length) {
+    await respond('股票清单为空，可用 /股票添加 <代码> <名称> 添加股票。');
+    return;
+  }
+  if (!matched.length && cleanFilter) {
+    await respond(`未在当前自选股清单（共 ${all.length} 只）中找到匹配「${cleanFilter}」的股票或状态。`);
+    return;
+  }
+  const header = cleanFilter
+    ? `个人股票清单筛选「${cleanFilter}」：${matched.length} / ${all.length} 只`
+    : `当前股票清单共 ${matched.length} 只`;
+  const lines = matched.map(stock => {
+    const statusText = formatStockStatusText(stock, now);
+    return statusText ? `- ${stock.code} ${stock.name}｜${statusText}` : `- ${stock.code} ${stock.name}`;
+  });
+  await respond(`${header}\n${lines.join('\n')}`);
+}
+
+async function executeStockTags(params: {
+  rawArgs: string;
+  stocks: StockListStore;
+  respond: (text: string) => Promise<void>;
+}): Promise<void> {
+  const { rawArgs, stocks, respond } = params;
+  const parsed = parseStockTagCommandArgs(rawArgs);
+  if (parsed.kind === 'invalid') {
+    await respond(parsed.message);
+    return;
+  }
+
+  const current = await stocks.list();
+  const rawTarget = parsed.target.trim();
+  const normalizedCode = normalizeAShareCode(rawTarget) ?? rawTarget;
+  const key = normalizeStockName(rawTarget);
+  const exact = current.filter(item => item.code === normalizedCode || normalizeStockName(item.name) === key);
+  const matches = exact.length ? exact : current.filter(item => normalizeStockName(item.name).includes(key));
+  if (!matches.length) {
+    await respond(`清单中未找到「${parsed.target}」，请先用 \`/股票添加\` 加入清单后再设置标签。`);
+    return;
+  }
+  if (matches.length > 1) {
+    await respond(`${parsed.target} 在清单中匹配到多只股票，请指定代码：${formatStockTags(matches)}`);
+    return;
+  }
+  const stock = matches[0]!;
+
+  if (parsed.kind === 'query') {
+    const statusText = formatStockStatusText(stock, Date.now());
+    const tagLine = stock.tags?.length ? stock.tags.map(tag => `#${tag}`).join(' ') : '暂无手动标签';
+    await respond(`${stock.code} ${stock.name}\n手动标签：${tagLine}${statusText ? `\n当前状态：${statusText}` : ''}`);
+    return;
+  }
+
+  const result = parsed.kind === 'clear'
+    ? await stocks.updateTags(stock.code, { clear: true })
+    : await stocks.updateTags(stock.code, { add: parsed.add, remove: parsed.remove });
+
+  if (result.status === 'missing') {
+    await respond(`清单中已无 ${stock.code} ${stock.name}。`);
+    return;
+  }
+  if (result.status === 'limit_exceeded') {
+    await respond(`${stock.code} ${stock.name} 最多保留 10 个手动标签，请先移除部分标签后再试。`);
+    return;
+  }
+  const nextTags = result.stock?.tags ?? [];
+  const changeParts: string[] = [];
+  if (result.added.length) changeParts.push(`新增：${result.added.map(t => `#${t}`).join(' ')}`);
+  if (result.removed.length) changeParts.push(`移除：${result.removed.map(t => `#${t}`).join(' ')}`);
+  if (!changeParts.length) changeParts.push(parsed.kind === 'clear' ? '原本无手动标签' : '标签无变化');
+  const currentLine = nextTags.length ? nextTags.map(t => `#${t}`).join(' ') : '无';
+  await respond(`已更新 ${stock.code} ${stock.name} 标签（${changeParts.join('；')}）\n当前标签：${currentLine}`);
 }
 
 async function executeBatchAdd(params: {
@@ -174,8 +261,14 @@ export async function handleStockCommand(params: StockCommandParams): Promise<vo
       await respond(STOCK_HELP);
       return;
     }
-    if (command === '/股票列表') {
-      await respondStockList(stocks, respond, replyCard);
+    const listMatch = /^\/股票列表(?:\s+([\s\S]+))?$/.exec(command);
+    if (listMatch) {
+      await respondStockList(stocks, respond, replyCard, listMatch[1]);
+      return;
+    }
+    const tagMatch = /^\/股票标签(?:\s+([\s\S]*))?$/.exec(command);
+    if (tagMatch) {
+      await executeStockTags({ rawArgs: tagMatch[1] ?? '', stocks, respond });
       return;
     }
     const add = /^\/股票添加(?:\s+([\s\S]+))?$/.exec(command);
