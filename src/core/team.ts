@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
 import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
-import type { IncomingMessage } from '../im/messages.js';
+import { extractFetchedMessageText, type IncomingMessage } from '../im/messages.js';
 import { AnnouncementReader, closePdfWorkerPool, type AnnouncementReaderPort } from './announcements/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { AkTools } from './market/aktools.js';
@@ -200,6 +200,7 @@ export class Team {
       now,
       delivery,
       enforceOwnerForListNotice: true,
+      ...(message.parentId ? { parentId: message.parentId } : {}),
     });
   }
 
@@ -268,6 +269,7 @@ export class Team {
     scheduleName?: string;
     cardBotId?: string;
     preAcquiredReleaseSlot?: () => void;
+    parentId?: string;
   }): Promise<TaskExecutionResult> {
     const {
       bot,
@@ -282,6 +284,7 @@ export class Team {
       scheduleName,
       cardBotId,
       preAcquiredReleaseSlot,
+      parentId,
     } = params;
     const botId = bot.id;
     const sessionBotId = cardBotId ?? botId;
@@ -307,6 +310,10 @@ export class Team {
       await delivery.sendText(route.message).catch(err => this.logReplyFailure(`bot=${botId}`, 'rejected', err));
       return { status: 'failed', summary: route.summary };
     }
+
+    const replyContext = route.kind === 'dispatch' && parentId
+      ? await this.fetchReplyContext(sessionBotId, parentId)
+      : undefined;
 
     const releaseSlot = preAcquiredReleaseSlot ?? this.acquireSlot();
     if (!releaseSlot) {
@@ -376,6 +383,7 @@ export class Team {
         stockData: this.stockData,
         announcementReader: this.announcementReader,
         runAi: this.runAi,
+        ...(replyContext ? { replyContext } : {}),
         finish,
         setStage: nextStage => { stage = nextStage; },
         onSearch: report => { search = report; },
@@ -496,6 +504,26 @@ export class Team {
 
   private ownerOpenIdFor(botId: string): string | undefined {
     return this.bots.get(botId)?.ownerOpenId ?? this.config.ownerOpenId;
+  }
+
+  private async fetchReplyContext(botId: string, parentId: string): Promise<string | undefined> {
+    if (!this.cards?.getMessage) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), 3_000);
+      timer.unref();
+    });
+    const fetchPromise = this.cards.getMessage(botId, parentId).catch(error => {
+      console.warn(`[飞书] bot=${botId} 引用消息读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return undefined;
+    });
+    try {
+      const fetched = await Promise.race([fetchPromise, timeout]);
+      if (!fetched) return undefined;
+      return extractFetchedMessageText(fetched.messageType, fetched.content);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private acquireSlot(): (() => void) | undefined {

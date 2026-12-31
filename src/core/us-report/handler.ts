@@ -100,17 +100,18 @@ export function buildAgyUsDailyPrompt(nyDate: string, nyTimeText: string): strin
 
   return [
     '你是专业的美股财经资讯研究员。请仅使用 `search_web` 工具联网查证，不得读写本地文件、不得执行任何系统命令。',
-    `当前美东时间为 ${nyTimeText}（美东日期 ${nyDate}，America/New_York）。请先核实当前日期是否为美股休市日或半日提前收盘日；若休市或提前收盘，请明确标注说明，并汇总最新美股资讯及最近一个交易日的收盘数据。`,
+    '请先核实当前美东日期是否为美股休市日或半日提前收盘日；若休市或提前收盘，请明确标注说明，并汇总最新美股资讯及最近一个交易日的收盘数据。',
     '请通过 `search_web` 全面查证并整理以下全部内容（严格仅记录搜索结果中明确核实的数据，某项若实在未查到精确数值请如实注明“暂无数据”，严禁编造数字）：',
     '1. **三大指数与 VIX**：标普 500（S&P 500）、纳斯达克综合（Nasdaq Composite）、道琼斯工业平均（Dow Jones）及恐慌指数（CBOE VIX）的最新收盘点位、涨跌幅、涨跌点数与波动原因。',
-    `2. **影响美股的 10 件大事（截至 ${nyDate}）**：全面检索当天影响美股的 10 件大事（尽量覆盖宏观经济数据、美联储政策/利率预期、美债收益率/美元指数、地缘与贸易/出口管制政策、原油/黄金/比特币、重要公司财报/并购/监管与个股异动等，每条均须附具体数据/代码与对市场或板块的具体影响分析）。`,
+    '2. **影响美股的 10 件大事（截至当前美东日期）**：全面检索当天影响美股的 10 件大事（尽量覆盖宏观经济数据、美联储政策/利率预期、美债收益率/美元指数、地缘与贸易/出口管制政策、原油/黄金/比特币、重要公司财报/并购/监管与个股异动等，每条均须附具体数据/代码与对市场或板块的具体影响分析）。',
     `3. **标普 500 ${US_SECTORS.length} 大板块涨跌一览（按涨跌幅由高到低排列）**：覆盖全部 ${US_SECTORS.length} 个 GICS 板块（${sectorListText}）的收盘涨跌幅与收盘价。`,
     `4. **科技板块与 ${totalTechCount} 只重点科技股追踪**：梳理信息技术（\`XLK\`）、费城半导体指数（\`SOX\`）与 \`SMH\` 表现及主线点评，并整理以下 ${totalTechCount} 只核心个股收盘价、涨跌幅与核心驱动消息（所有公司均按“中文名 (英文名)”标注，代码大写）：`,
     ...techGroupLines,
     '请严格按 JSON Schema 输出三个字段（美元金额直接使用 `$` 符号，无需反斜杠转义）：',
-    `- \`fullMarkdown\`：完整 Markdown 日报，以 \`# 美股每日资讯与板块涨跌报告（${nyDate}）\` 开头，依次包含交易日/休市说明、## 1. 大盘概览、## 2. 影响美股的重点大事（1-10 编号列表含影响分析）、## 3. 标普 500 十一大板块涨跌一览（Markdown 表格按由高到低排列）、## 4. 科技板块与重点科技股追踪（含主线点评与三大分组 Markdown 表格）、## 5. 数据来源说明。`,
+    '- `fullMarkdown`：完整 Markdown 日报，以 `# 美股每日资讯与板块涨跌报告（YYYY-MM-DD）` 开头，依次包含交易日/休市说明、## 1. 大盘概览、## 2. 影响美股的重点大事（1-10 编号列表含影响分析）、## 3. 标普 500 十一大板块涨跌一览（Markdown 表格按由高到低排列）、## 4. 科技板块与重点科技股追踪（含主线点评与三大分组 Markdown 表格）、## 5. 数据来源说明。',
     '- `feishuBrief`：精简高密度飞书精华版简报，格式对齐：\n  首行 `> 美东时间 ...` 概括核心行情主线；\n  `**1. 三大指数（MM-DD 收盘）**`（含点位、涨跌幅与涨跌点数）；\n  `**2. 影响美股的 10 件大事（YYYY-MM-DD）**`（1-10 编号要点，每条带具体代码/数值或核心影响）；\n  `**3. 标普 11 大板块表现（MM-DD 收盘）**`（领涨前三、信息技术 `XLK` 与垫底表现）；\n  `**4. 科技板块重点个股（MM-DD 收盘）**`（半导体指数 `SOX` / `SMH` 与三大分组个股涨跌幅及收盘价汇总）。请勿在末尾附加本地文件路径（由程序统一追加）。',
     '- `summary`：用于更新 `SUMMARY.md` 汇总台账的结构化字段。',
+    `当前美东时间为 ${nyTimeText}（美东日期 ${nyDate}，America/New_York），日报标题日期请使用 ${nyDate}。`,
   ].join('\n\n');
 }
 
@@ -167,27 +168,27 @@ export function buildUsNewsPrompt(data: UsReportData, newsCli: 'agy' | 'claude' 
   };
 
   const fallbackInstruction = missingEntries.length > 0
-    ? `8. \`fallbackQuotes\`：仅针对以下 ${missingEntries.length} 个 AKTools 缺失或滞后标的，联网检索其 **${data.tradingDate}** 最新常规收盘价与涨跌幅（${missingEntries.map(m => `${m.symbol} ${m.name}`).join('、')}）；严禁返回已有精确行情的标的。若某标的实在查不到，跳过即可。`
-    : '8. `fallbackQuotes`：当前 39 项行情已全部由 AKTools 核对完毕，**必须输出空数组 `[]`**，不要把搜索轮次浪费在重复查询这些股价上。';
+    ? `9. \`fallbackQuotes\`：仅针对以下 ${missingEntries.length} 个 AKTools 缺失或滞后标的，联网检索其 **${data.tradingDate}** 最新常规收盘价与涨跌幅（${missingEntries.map(m => `${m.symbol} ${m.name}`).join('、')}）；严禁返回已有精确行情的标的。若某标的实在查不到，跳过即可。`
+    : '9. `fallbackQuotes`：当前 39 项行情已全部由 AKTools 核对完毕，**必须输出空数组 `[]`**，不要把搜索轮次浪费在重复查询这些股价上。';
 
   const marketStatusInstruction = data.isMarketClosedToday
-    ? `1. \`marketStatusNote\`：注意 AKTools 最新收盘日为 ${data.tradingDate}，早于当前美东日期 ${data.nyDate}。请联网核实 ${data.nyDate} 是美股休市日/尚未收盘，还是正常交易日但数据源尚未结算当日收盘，并给出准确说明。`
-    : '1. `marketStatusNote`：明确核实当前美东日期是否为美股正常交易日、休市日或半日提前收盘日，并给出交易日状态说明。';
+    ? `6. \`marketStatusNote\`：注意 AKTools 最新收盘日为 ${data.tradingDate}，早于当前美东日期 ${data.nyDate}。请联网核实 ${data.nyDate} 是美股休市日/尚未收盘，还是正常交易日但数据源尚未结算当日收盘，并给出准确说明。`
+    : '6. `marketStatusNote`：明确核实当前美东日期是否为美股正常交易日、休市日或半日提前收盘日，并给出交易日状态说明。';
 
   return [
     `你是专业的美股财经资讯研究员。请仅使用 ${searchTool} 工具联网查证，不得读写本地文件、不得执行系统命令。`,
-    `当前美东时间为 ${data.nyTimeText}，程序已从 AKTools 核对 ${data.aktoolsCoveredCount}/${data.totalTracked} 项美股最新收盘数据（最新交易日 ${data.tradingDate}）。`,
     `请注意：已有精确收盘价与涨跌幅的标的已由程序锁死（见下方 JSON），请把搜索精力集中于要闻、VIX、板块与个股归因（以及 \`missingSymbols\` 如有缺口）。严禁编造任何未从 ${searchTool} 核实到的新闻或数字，金额直接使用 \`$\` 无需反斜杠转义。`,
     `请通过 ${searchTool} 检索并整理以下内容，严格按 JSON Schema 输出：`,
+    '1. `sectorComments`：为全部 11 个标普 500 板块 ETF（`XLK`, `XLC`, `XLY`, `XLP`, `XLF`, `XLV`, `XLI`, `XLE`, `XLB`, `XLU`, `XLRE`）各写 1 句 15–30 字的当日表现简评（结合下方 `sectors` 涨跌幅与市场主线）。',
+    '2. `techSummary`：概括信息技术（`XLK`）、半导体（`SOX`/`SMH`）与软件板块的核心强弱分化原因。',
+    '3. `stockDrivers`：为 23 只重点科技股尽量逐一补充简洁具体的当日驱动或板块联动归因（`symbol` 使用大写代码，如 `NVDA`、`PLTR`、`NOW`，避免大面积只写“暂无额外新闻，随板块波动”）。',
+    '4. `summaryHighlights`：提炼 1 句用于汇总台账的单行摘要（不超过 120 字，不含换行）。',
+    '5. `sources`：列出本次参考的主要财经媒体或官方平台名称（如 Reuters、CNBC、Investing.com、MarketWatch 等）。',
+    `当前美东时间为 ${data.nyTimeText}（美东日期 ${data.nyDate}），程序已从 AKTools 核对 ${data.aktoolsCoveredCount}/${data.totalTracked} 项美股最新收盘数据（最新交易日 ${data.tradingDate}）。`,
     marketStatusInstruction,
-    `2. \`vix\` 与 \`vixSummary\`：核实 ${data.tradingDate} 恐慌指数 CBOE VIX 收盘点位（\`close\`）、涨跌点数（\`change\`）、涨跌幅（\`changePct\`）与简评（\`note\`，不超过 60 字），并填入 \`vixSummary\` 一句话摘要；未查到明确数据时对应字段输出空字符串 \`""\`。`,
-    `3. \`majorEvents\`：全面检索截至 ${data.nyDate} 影响美股的 **10 件大事**（尽量覆盖宏观经济数据、美联储政策/利率、美债收益率/美元指数、关税与地缘、大宗商品黄金/原油、比特币、AI/网安/半导体行业事件、重要公司财报/并购或异动），每条包含标题（\`title\`）、简报一句话要点（\`brief\`）、详细事实经过（\`detail\`，含具体数值/代码）和市场影响分析（\`impact\`）。`,
-    '4. `sectorComments`：为全部 11 个标普 500 板块 ETF（`XLK`, `XLC`, `XLY`, `XLP`, `XLF`, `XLV`, `XLI`, `XLE`, `XLB`, `XLU`, `XLRE`）各写 1 句 15–30 字的当日表现简评（结合上方 `sectors` 涨跌幅与市场主线）。',
-    '5. `techSummary`：概括信息技术（`XLK`）、半导体（`SOX`/`SMH`）与软件板块的核心强弱分化原因。',
-    '6. `stockDrivers`：为 23 只重点科技股尽量逐一补充简洁具体的当日驱动或板块联动归因（`symbol` 使用大写代码，如 `NVDA`、`PLTR`、`NOW`，避免大面积只写“暂无额外新闻，随板块波动”）。',
-    '7. `summaryHighlights`：提炼 1 句用于汇总台账的单行摘要（不超过 120 字，不含换行）。',
+    `7. \`vix\` 与 \`vixSummary\`：核实 ${data.tradingDate} 恐慌指数 CBOE VIX 收盘点位（\`close\`）、涨跌点数（\`change\`）、涨跌幅（\`changePct\`）与简评（\`note\`，不超过 60 字），并填入 \`vixSummary\` 一句话摘要；未查到明确数据时对应字段输出空字符串 \`""\`。`,
+    `8. \`majorEvents\`：全面检索截至 ${data.nyDate} 影响美股的 **10 件大事**（尽量覆盖宏观经济数据、美联储政策/利率、美债收益率/美元指数、关税与地缘、大宗商品黄金/原油、比特币、AI/网安/半导体行业事件、重要公司财报/并购或异动），每条包含标题（\`title\`）、简报一句话要点（\`brief\`）、详细事实经过（\`detail\`，含具体数值/代码）和市场影响分析（\`impact\`）。`,
     fallbackInstruction,
-    '9. `sources`：列出本次参考的主要财经媒体或官方平台名称（如 Reuters、CNBC、Investing.com、MarketWatch 等）。',
     '指数参考：' + data.indices.map(i => `${i.spec.shortName}=${i.quote ? `${formatNumberPoints(i.quote.close)}(${formatSignedPct(i.quote.changePct)})` : '待兜底'}`).join('；'),
     '已核对行情摘要 JSON：',
     JSON.stringify(verifiedMarketFact),

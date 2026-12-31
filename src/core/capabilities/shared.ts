@@ -37,6 +37,7 @@ export interface MemberExecutionInput {
   runAi: RunAi;
   reportDir: string;
   announcementConcurrency: number;
+  quotedMessage?: string;
   onProgress?: (detail: string) => void;
 }
 
@@ -101,5 +102,6 @@ export function buildPayload(
     instruction,
     materials,
     priorReports: input.reports,
+    ...(input.quotedMessage ? { quotedMessage: input.quotedMessage } : {}),
   };
 }

@@ -41,6 +41,7 @@ export interface DispatchMemberCall {
   requesterOpenId: string;
   botOwnerOpenId: string | undefined;
   enforceOwner: boolean;
+  quotedMessage?: string;
   onProgress?: (detail: string) => void;
 }
 
@@ -64,6 +65,7 @@ export interface DispatchContext {
   requesterOpenId?: string;
   botOwnerOpenId?: string;
   enforceOwner?: boolean;
+  quotedMessage?: string;
   executeMember?: (call: DispatchMemberCall) => Promise<MemberExecutionOutcome>;
   onEvidence?: (bundle: EvidenceBundle) => void;
   onCandidates?: (stocks: { code: string; name: string }[]) => void;
@@ -109,6 +111,7 @@ export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecuti
     requesterOpenId = '',
     botOwnerOpenId,
     enforceOwner = true,
+    quotedMessage,
   } = ctx;
   const botId = bot.id;
   const reports: Report[] = [];
@@ -140,7 +143,7 @@ export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecuti
     signal.throwIfAborted();
     if (!leader) {
       setStage('member_cli');
-      const prompt = buildPrompt(bot, false, bots, goal, reports, 0, now);
+      const prompt = buildPrompt(bot, false, bots, goal, reports, 0, now, undefined, quotedMessage);
       const response = await runAi(bot, prompt, signal, now, goal);
       signal.throwIfAborted();
       if (response.action !== 'reply') {
@@ -176,10 +179,11 @@ export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecuti
         finish,
         updateProgress,
         setStage,
+        ...(quotedMessage ? { quotedMessage } : {}),
       });
     } else {
       setStage('ceo_cli');
-      const prompt = buildPrompt(bot, true, bots, goal, reports, remaining, now);
+      const prompt = buildPrompt(bot, true, bots, goal, reports, remaining, now, undefined, quotedMessage);
       const response = await runAi(bot, prompt, signal, now, goal);
       signal.throwIfAborted();
       action = response;
@@ -270,6 +274,7 @@ export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecuti
         requesterOpenId,
         botOwnerOpenId,
         enforceOwner,
+        ...(quotedMessage ? { quotedMessage } : {}),
         onProgress: progressReporter,
       });
     } else {
@@ -279,8 +284,9 @@ export async function runDispatchLoop(ctx: DispatchContext): Promise<TaskExecuti
         instruction: action.instruction,
         materials: [...bundle.items],
         priorReports: toPriorReports(reports),
+        ...(quotedMessage ? { quotedMessage } : {}),
       };
-      const memberPrompt = buildPrompt(target, false, bots, goal, [], 0, now, payload);
+      const memberPrompt = buildPrompt(target, false, bots, goal, [], 0, now, payload, quotedMessage);
       const result = await runAi(target, memberPrompt, signal, now, goal);
       signal.throwIfAborted();
       if (result.action !== 'reply') {

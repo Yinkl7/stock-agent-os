@@ -92,12 +92,12 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     '你运行在飞书问答服务中。不读取文件、不执行命令、不调用外部工具，也不依赖额外的外部检索报告。',
     `你的身份是 ${bot.id}（${bot.role}），本次负责基于程序传入的确定性盘后指标写自选股复盘点评。`,
     '以下 JSON 数据为本次从真实行情接口核对提取的唯一事实依据。请仅围绕这些量化事实分析，严禁编造任何未提供的新闻、公告、财报数字、价格预测或买卖指令，不作收益承诺。',
-    `生成时刻：${formatShanghaiDate(now)}（北京时间）。`,
     '请直接撰写 200～350 个中文字符的「盘后复盘点评」，结构清晰、克制客观：',
     '1. 整体强弱、涨跌结构与资金流向特征；',
     '2. 点评 2～3 只重点领涨、领跌或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
     '3. 给出下一交易日可跟踪的观察要点（量能、关键波动或需核查事项，不提供买卖建议）。',
     '输出严格遵循 JSON schema，包含 action、text、targetBotId、instruction、capability 五个字段。必须输出 action="reply"，targetBotId=""，instruction=""，capability=""，并将点评正文放入 text。',
+    `生成时刻：${formatShanghaiDate(now)}（北京时间）。`,
     JSON.stringify(payload),
   ].join('\n\n');
 }

@@ -39,6 +39,7 @@ export interface TaskExecutionContext {
   stockData: StockDataClient;
   announcementReader: AnnouncementReaderPort;
   runAi: RunAi;
+  replyContext?: string;
   finish: (answer: string, candidates?: Stock[]) => Promise<void>;
   setStage: (stage: string) => void;
   onSearch: (report: SearchReport) => void;
@@ -329,6 +330,7 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           requesterOpenId: ctx.requesterOpenId,
           botOwnerOpenId: ctx.botOwnerOpenId,
           enforceOwner: !ctx.scheduled,
+          ...(ctx.replyContext ? { quotedMessage: ctx.replyContext } : {}),
           executeMember: call => executeMemberCapability({
             ...call,
             bots: ctx.config.bots,
