@@ -96,6 +96,7 @@ async function executeStockLookup(ctx: TaskExecutionContext): Promise<TaskExecut
       title: '数据查询',
       text: '数据查询失败，请检查 AKTools 服务是否已启动，或稍后重试。',
       stocks: [] as Stock[],
+      preferCard: false,
     };
   });
   if (!lookupFailed && ctx.delivery.sendCard) {
@@ -112,7 +113,7 @@ async function executeStockLookup(ctx: TaskExecutionContext): Promise<TaskExecut
       ctx.botOwnerOpenId,
       ctx.scheduled,
     );
-    if (quickAddStocks.length || quickActionStocks.length) {
+    if (quickAddStocks.length || quickActionStocks.length || result.preferCard) {
       const sent = await ctx.delivery.sendCard(buildStockDataCard(result.title, result.text, quickAddStocks, quickActionStocks))
         .then(() => true)
         .catch(() => false);

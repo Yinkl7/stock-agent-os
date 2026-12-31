@@ -1,4 +1,4 @@
-import { parseStockDataRequest } from '../market/stock-data.js';
+import { parseStockDataRequest, queryWithFlowFallback } from '../market/stock-data.js';
 import type { AkQuery, AkResult, Stock } from '../market/types.js';
 import type { EvidenceItem, MemberExecutionResult } from '../protocol.js';
 import { stripAnalysisWrappers } from '../task-router.js';
@@ -12,7 +12,7 @@ import {
   type MemberExecutionInput,
 } from './shared.js';
 
-export const DATA_DOMAIN_HINT = /财报|年报|季报|半年报|中报|利润表|资产负债表|现金流量表|现金流|营业收入|营收|归母净利润|净利润|基本每股收益|每股净资产|加权净资产收益率|板块|成分股|所属行业|属于哪个|行业板块/u;
+export const DATA_DOMAIN_HINT = /财报|年报|季报|半年报|中报|利润表|资产负债表|现金流量表|现金流|营业收入|营收|归母净利润|净利润|基本每股收益|每股净资产|加权净资产收益率|板块|成分股|所属行业|属于哪个|行业板块|行情|股价|最新价|现价|收盘价|涨跌幅|成交额|成交量|换手率|[Kk]\s*线|日线|区间涨跌|资金流向|资金流|主力资金|主力净流入|大盘|上证指数|深证成指|创业板指|科创50|沪深300|中证500|中证1000|北证50/u;
 
 export function buildCleanDataSubQuery(text: string): string {
   const cleaned = stripAnalysisWrappers(text)
@@ -70,6 +70,8 @@ function dataTopicTitle(query: AkQuery, result: AkResult, fallbackDate: string):
       return `${targetLabel} 行情数据（${dateLabel}）`;
     case 'flow':
       return `${targetLabel} 资金流向（${dateLabel}）`;
+    case 'index':
+      return `${targetLabel} 指数行情（${dateLabel}）`;
     case 'notices':
       return `${targetLabel} 公告候选（${fallbackDate}）`;
   }
@@ -85,7 +87,7 @@ export async function runAShareDataCapability(
   if (!query || query.kind === 'notices' || (query.kind !== 'board' && !query.targets.length)) {
     return {
       status: 'failed',
-      text: '未从请求中解析出可查询的 A 股财报、板块或行业条件。',
+      text: '未从请求中解析出可查询的 A 股行情、资金、指数、财报、板块或行业条件。',
       evidenceItems: [],
       gaps: ['未能解析有效的 A 股结构化数据查询条件'],
       degradedReason: 'unparsed_data_query',
@@ -94,7 +96,7 @@ export async function runAShareDataCapability(
 
   let results: AkResult[];
   try {
-    results = await input.stockData.query(query, input.signal);
+    results = await queryWithFlowFallback(query, input.stockData, input.signal, input.now);
   } catch (error) {
     input.signal.throwIfAborted();
     return {
@@ -122,7 +124,7 @@ export async function runAShareDataCapability(
         ? result.rows[0].股票简称.trim()
         : typeof result.rows[0]?.名称 === 'string' ? result.rows[0].名称.trim() : '';
       const name = result.name?.trim() || rowName;
-      if (code && /^\d{6}$/.test(code) && query.kind !== 'board') {
+      if (code && /^\d{6}$/.test(code) && query.kind !== 'board' && query.kind !== 'index') {
         resolvedStocks.push({ code, name });
       }
       if (result.status === 'truncated') {

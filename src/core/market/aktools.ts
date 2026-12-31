@@ -3,6 +3,7 @@ import { boardResult } from './aktools-board.js';
 import { AkDirectoryCache, resolveDirectoryName, type DirectorySnapshot } from './aktools-directory.js';
 import { formatShanghaiDate } from '../utils/date.js';
 import { AkDailyFlowCache } from './aktools-flows.js';
+import { AkIndexSpotCache, queryIndexRows, resolveIndexSpec } from './aktools-index.js';
 import { AkStockAnalysisCache } from './aktools-analysis.js';
 import { AkUsMarketCache } from './aktools-us.js';
 import { code, day, text } from './aktools-fields.js';
@@ -15,6 +16,9 @@ export { collectNotices, noticeSchema } from './notice-slots.js';
 export type { AkQuery, AkResult, NoticeSlot } from './types.js';
 
 const targets = z.array(text.refine(s => code.safeParse(s).success || /^[*A-Za-z\p{Script=Han}][*A-Za-z0-9\p{Script=Han} -]*$/u.test(s) && /\p{Script=Han}/u.test(s))).min(1);
+const indexTargets = z.array(text.refine(s =>
+  /^(?:(?:sh|sz|bj)\d{6}|\d{6})$/i.test(s)
+  || (/^[*A-Za-z\p{Script=Han}][*A-Za-z0-9\p{Script=Han} -]*$/u.test(s) && /\p{Script=Han}/u.test(s)))).min(1);
 const dates = z.strictObject({ from: z.iso.date(), to: z.iso.date() }).refine(d => d.from <= d.to);
 const maxRows = 500;
 const sheets = {
@@ -37,6 +41,7 @@ const querySchema = z.discriminatedUnion('kind', [
     period: z.string().regex(/^\d{4}(?:-Q[1-4])?$/).optional(), fields: z.array(text).min(1).optional(),
   }).refine(q => !q.fields || q.fields.every(key => sheets[q.sheet].fields.some(field => key === field))),
   z.strictObject({ kind: z.literal('quote'), targets, range: dates.optional(), adjust: z.enum(['', 'qfq', 'hfq']).optional() }),
+  z.strictObject({ kind: z.literal('index'), targets: indexTargets, range: dates.optional() }),
 ]);
 
 function dated(rows: RawRow[], key: string, range: DateRange) {
@@ -165,7 +170,7 @@ async function funds(read: Read, query: Extract<AkQuery, { kind: 'flow' }>, symb
   return { rows, truncated };
 }
 
-async function lookup(read: Read, query: Exclude<AkQuery, { kind: 'flow' | 'board' | 'notices' }>, symbol: string, today: string): Promise<AkRow[]> {
+async function lookup(read: Read, query: Exclude<AkQuery, { kind: 'flow' | 'board' | 'notices' | 'index' }>, symbol: string, today: string): Promise<AkRow[]> {
   if (query.kind === 'industry') {
     const info = await onLimit(async () => {
       const rows = await read('stock_individual_info_em', { symbol });
@@ -195,6 +200,7 @@ export class AkTools {
   private readonly cooldown = new Map<string, number>();
   private readonly directoryCache = new AkDirectoryCache();
   private readonly flowCache = new AkDailyFlowCache();
+  private readonly indexSpotCache = new AkIndexSpotCache();
   private readonly usCache = new AkUsMarketCache();
   private readonly analysisCache = new AkStockAnalysisCache();
   constructor(private readonly options: Options = {}) {}
@@ -234,6 +240,14 @@ export class AkTools {
     const http = new AkHttp(port, timeoutMs, signal, this.cooldown);
     const today = formatShanghaiDate(now());
     let names: Promise<DirectorySnapshot> | undefined;
+    let indexSpot: Promise<RawRow[]> | undefined;
+    const loadIndexSpot = () => {
+      if (!indexSpot) {
+        indexSpot = this.indexSpotCache.load(port, timeoutMs, now, this.cooldown, signal);
+        indexSpot.catch(() => {});
+      }
+      return indexSpot;
+    };
     const limited = new Set<string>();
     const results: AkResult[] = [];
     for (const target of query.kind === 'board' ? [query.symbol] : query.targets) {
@@ -253,6 +267,28 @@ export class AkTools {
         }
       };
       try {
+        if (query.kind === 'index') {
+          const spec = resolveIndexSpec(target);
+          if (!spec) {
+            result.status = 'unmatched';
+            continue;
+          }
+          result.code = spec.prefixedCode;
+          result.name = spec.name;
+          const rows = await queryIndexRows({
+            spec,
+            range: query.range,
+            today,
+            read,
+            loadSpot: loadIndexSpot,
+            addSource: name => {
+              if (!result.sources.includes(name)) result.sources.push(name);
+            },
+          });
+          result.rows = rows.slice(0, maxRows);
+          result.status = rows.length > maxRows ? 'truncated' : rows.length ? 'success' : 'empty';
+          continue;
+        }
         let symbol = target;
         if (query.kind !== 'board' && !code.safeParse(target).success) {
           result.sources.push('stock_info_a_code_name');

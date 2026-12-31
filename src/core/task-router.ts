@@ -7,7 +7,7 @@ import {
   resolveAnalysisStock,
 } from './analysis/index.js';
 import type { AnnouncementQuery } from './announcements/index.js';
-import { announcementOptions, isStockDataRequest, parseStockDataRequest } from './market/stock-data.js';
+import { announcementOptions, isMarketDataSlashCommand, isStockDataRequest, parseStockDataRequest } from './market/stock-data.js';
 import type { Stock, StockDataClient } from './market/types.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest } from './review/index.js';
 import type { ScheduleItem } from './schedule/store.js';
@@ -15,6 +15,7 @@ import { isStockStatusRefreshCommand } from './stocks/events.js';
 import { isUsDailyReportCommand, isUsDailyReportRequest } from './us-report/index.js';
 
 export type ForcedTaskKind =
+  | 'stock_lookup'
   | 'list_announcements'
   | 'watchlist_review'
   | 'us_daily_report'
@@ -41,6 +42,7 @@ const HAS_LIST_SCOPE_KEYWORD_PATTERN = /(?:我的?)?(?:股票)?(?:清单|关注�
 const WATCHLIST_NOTICE_LOOKUP = /(?:查询一下|查询|查一下|查看|查|看看|今天|今日|昨天|昨日|有哪些|有什么)/u;
 const ANNOUNCEMENT_SLASH_PATTERN = /^\/(?:清单)?公告(?:\s+([\s\S]*))?$/u;
 const STOCK_SLASH_PATTERN = /^\/股票/u;
+const MARKET_DATA_SLASH_USAGE_HINT = '请提供股票代码或名称，例如：`/行情 600519`、`/资金 贵州茅台`、`/大盘` 或 `/大盘 创业板指`。';
 const LEADING_ANALYSIS_PREFIX = /^(?:(?:请|帮我|麻烦|试着|深入)?(?:分析一下|分析下|分析|研判一下|研判下|研判|点评一下|点评|解读一下|解读|评估一下|评估|看看|了解)\s*)+/u;
 const TRAILING_ANALYSIS_SUFFIX = /(?:[，,、]?\s*(?:并|并且|再|然后|以及)?\s*(?:结合.*?)?(?:请|帮我|麻烦)?(?:进行|做|给出|撰写)?\s*(?:深入)?(?:分析|影响|研判|风险|解读|点评|怎么看|怎么样|看看|了解一下|前景|机会|展望)[\s\S]*)$/u;
 
@@ -190,6 +192,23 @@ export function resolveLeaderSlashForward(text: string): LeaderSlashForward | un
       fallbackToSelf: true,
     };
   }
+  if (isMarketDataSlashCommand(trimmed)) {
+    const parsed = parseStockDataRequest(trimmed);
+    if (!parsed || (parsed.kind !== 'board' && !parsed.targets.length)) {
+      return {
+        kind: 'invalid',
+        message: MARKET_DATA_SLASH_USAGE_HINT,
+      };
+    }
+    return {
+      kind: 'forward',
+      targetBotId: 'news-assistant',
+      forceKind: 'stock_lookup',
+      goal: trimmed,
+      label: parsed.kind === 'index' ? '大盘指数' : parsed.kind === 'flow' ? '资金流向' : '个股行情',
+      fallbackToSelf: true,
+    };
+  }
   return undefined;
 }
 
@@ -214,6 +233,9 @@ export function crossBotCommandRedirect(
   }
   if (botId !== 'news-assistant' && STOCK_SLASH_PATTERN.test(text.trim())) {
     return `个人股票清单管理由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/股票列表\` 或 \`/股票添加 <代码>\`。`;
+  }
+  if (botId !== 'news-assistant' && isMarketDataSlashCommand(text)) {
+    return `A 股行情、资金流向与大盘指数查询由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/行情 600519\`、\`/资金 贵州茅台\` 或 \`/大盘\`。`;
   }
   return undefined;
 }
@@ -283,6 +305,7 @@ export async function resolveTaskRoute(params: {
   const { botId, goal, requesterOpenId, botOwnerOpenId, enforceOwner, forceKind, directNoticeQuery, stockData } = params;
   const news = botId === 'news-assistant';
   if (forceKind === 'stock_analysis') return { kind: 'stock_analysis' };
+  if (forceKind === 'stock_lookup') return { kind: 'stock_lookup' };
   const statusRefresh = forceKind === 'stock_status_refresh' || (news && isStockStatusRefreshCommand(goal));
   if (statusRefresh) {
     if (enforceOwner && (!botOwnerOpenId || requesterOpenId !== botOwnerOpenId)) {
@@ -322,6 +345,9 @@ export async function resolveTaskRoute(params: {
   const watchlistReview = forceWatchlistReview
     || (botId === 'stock-assistant' && !listNotice && !usDailyReport && isWatchlistReviewRequest(effectiveGoal));
 
+  if (news && !forceKind && isMarketDataSlashCommand(effectiveGoal) && (!dataQuery || (dataQuery.kind !== 'board' && !dataQuery.targets.length))) {
+    return { kind: 'rejected', message: MARKET_DATA_SLASH_USAGE_HINT, summary: '请提供股票代码或名称' };
+  }
   if (news && !usDailyReport && !dataQuery && !listNotice && effectiveGoal.includes('公告') && isStockDataRequest(effectiveGoal)) {
     const hint = announcementOptions(effectiveGoal) ? '请提供股票代码或名称后再查询公告。' : '请检查公告日期或条数。';
     return { kind: 'rejected', message: hint, summary: hint };

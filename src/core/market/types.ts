@@ -197,7 +197,8 @@ export type AkQuery =
   | { kind: 'flow'; targets: string[]; range?: DateRange; measure?: 'net' | 'turnover' | 'both' }
   | { kind: 'board'; category: 'industry' | 'concept'; symbol: string; view: 'spot' | 'overview' | 'members' }
   | { kind: 'report'; targets: string[]; sheet: 'balance' | 'profit' | 'cashflow' | 'metrics'; period?: string; fields?: string[] }
-  | { kind: 'quote'; targets: string[]; range?: DateRange; adjust?: '' | 'qfq' | 'hfq' };
+  | { kind: 'quote'; targets: string[]; range?: DateRange; adjust?: '' | 'qfq' | 'hfq' }
+  | { kind: 'index'; targets: string[]; range?: DateRange };
 
 export type AkRow = Record<string, number | string>;
 
