@@ -27,6 +27,8 @@ export class StockModule {
 
   tryHandleMediaOrQuote(params: {
     bot: BotConfig;
+    sessionBotId?: string;
+    allowNonImportFallback?: boolean;
     message: IncomingMessage;
     ownerOpenId: string | undefined;
     runAi: RunAi;

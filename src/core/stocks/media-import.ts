@@ -28,6 +28,8 @@ function previewTextSummary(draft: StockImportPreviewDraft): string {
 
 export interface StockMediaImportParams {
   bot: BotConfig;
+  sessionBotId?: string;
+  allowNonImportFallback?: boolean;
   message: IncomingMessage;
   stocks: StockListStore;
   directory: StockDirectory;
@@ -49,6 +51,8 @@ export interface StockMediaImportParams {
 export async function handleStockMediaImport(params: StockMediaImportParams): Promise<boolean> {
   const {
     bot,
+    sessionBotId,
+    allowNonImportFallback = false,
     message,
     stocks,
     directory,
@@ -71,9 +75,15 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
   if (!hasDirectAttachments && !(message.parentId && isImportIntentText(message.text, { allowEmpty: false }))) {
     return false;
   }
+  const hasNonImportTextWithAttachments = hasDirectAttachments
+    && Boolean(message.text)
+    && !isImportIntentText(message.text, { allowEmpty: true });
+  if (hasNonImportTextWithAttachments && allowNonImportFallback) {
+    return false;
+  }
   if (!await checkOwner(message.senderOpenId, ownerOpenId, respond)) return true;
 
-  if (hasDirectAttachments && message.text && !isImportIntentText(message.text, { allowEmpty: true })) {
+  if (hasNonImportTextWithAttachments) {
     await respond('如需导入图片或文件中的自选股，请发送截图/文件时留空或说明「导入」。');
     return true;
   }
@@ -146,7 +156,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
       if (sessions && replyCard && updateCard) {
         ocrSession = sessions.create({
           taskId: randomUUID().slice(0, 8),
-          botId: bot.id,
+          botId: sessionBotId ?? bot.id,
           cardTitle: '自选股截图识别',
           requesterOpenId: message.senderOpenId,
           initialDetail,

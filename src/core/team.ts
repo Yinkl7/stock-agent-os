@@ -4,7 +4,12 @@ import type { BotConfig, Config } from '../app/config.js';
 import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
 import { extractFetchedMessageText, type IncomingMessage } from '../im/messages.js';
-import { AnnouncementReader, closePdfWorkerPool, type AnnouncementReaderPort } from './announcements/index.js';
+import {
+  AnnouncementReader,
+  closePdfWorkerPool,
+  type AnnouncementQuery,
+  type AnnouncementReaderPort,
+} from './announcements/index.js';
 import { handleHelpCardAction, handleHelpCommand, parseHelpTopic } from './help.js';
 import { AkTools } from './market/aktools.js';
 import type { Stock, StockDataClient } from './market/types.js';
@@ -17,6 +22,7 @@ import { StockModule } from './stocks/index.js';
 import { executeRoutedTask } from './task-executors.js';
 import {
   crossBotCommandRedirect,
+  resolveLeaderSlashForward,
   resolveScheduledTaskInput,
   resolveTaskRoute,
   taskPresentation,
@@ -113,9 +119,13 @@ export class Team {
     }
 
     const replyCard = this.cards ? (card: CardJson) => this.cards!.replyCard(botId, message.messageId, card) : undefined;
-    if (botId === 'news-assistant') {
+    const isLeader = botId === this.config.teamLeader;
+    const canManageStocks = botId === 'news-assistant' || isLeader;
+    if (canManageStocks) {
       const handledMedia = await this.stocks.tryHandleMediaOrQuote({
-        bot,
+        bot: isLeader ? (this.bots.get('news-assistant') ?? bot) : bot,
+        sessionBotId: botId,
+        allowNonImportFallback: isLeader,
         message,
         ownerOpenId: botOwnerOpenId,
         runAi: this.runAi,
@@ -168,16 +178,16 @@ export class Team {
       });
       return;
     }
-    const redirect = crossBotCommandRedirect(botId, message.text);
+    const redirect = crossBotCommandRedirect(botId, message.text, this.config.teamLeader);
     if (redirect) {
       await this.reply(botId, message.messageId, redirect);
       return;
     }
-    if (botId === 'news-assistant') {
+    if (canManageStocks) {
       const handledText = await this.stocks.tryHandleText({
         message,
         ownerOpenId: botOwnerOpenId,
-        respond: text => this.reply('news-assistant', message.messageId, text),
+        respond: text => this.reply(botId, message.messageId, text),
         replyCard,
       });
       if (handledText) return;
@@ -191,6 +201,32 @@ export class Team {
         updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
       } : {}),
     };
+    const leaderForward = isLeader ? resolveLeaderSlashForward(message.text) : undefined;
+    if (leaderForward?.kind === 'invalid') {
+      await this.reply(botId, message.messageId, leaderForward.message);
+      return;
+    }
+    if (leaderForward?.kind === 'forward') {
+      const targetBot = this.bots.get(leaderForward.targetBotId);
+      if (!targetBot) {
+        await this.reply(botId, message.messageId, `${leaderForward.targetBotId} 机器人未启用，无法执行${leaderForward.label}。`);
+        return;
+      }
+      await this.runTask({
+        bot: targetBot,
+        cardBotId: botId,
+        goal: leaderForward.goal,
+        requesterOpenId: message.senderOpenId,
+        cardTitle: targetBot.id,
+        scheduled: false,
+        now,
+        delivery,
+        enforceOwnerForListNotice: true,
+        forceKind: leaderForward.forceKind,
+        ...(leaderForward.directNoticeQuery ? { directNoticeQuery: leaderForward.directNoticeQuery } : {}),
+      });
+      return;
+    }
     await this.runTask({
       bot,
       goal: message.text,
@@ -266,6 +302,7 @@ export class Team {
     delivery: DeliveryChannel;
     enforceOwnerForListNotice: boolean;
     forceKind?: ForcedTaskKind;
+    directNoticeQuery?: AnnouncementQuery;
     scheduleName?: string;
     cardBotId?: string;
     preAcquiredReleaseSlot?: () => void;
@@ -281,6 +318,7 @@ export class Team {
       delivery,
       enforceOwnerForListNotice,
       forceKind,
+      directNoticeQuery,
       scheduleName,
       cardBotId,
       preAcquiredReleaseSlot,
@@ -299,6 +337,7 @@ export class Team {
         botOwnerOpenId,
         enforceOwner: enforceOwnerForListNotice,
         forceKind,
+        directNoticeQuery,
         stockData: this.stockData,
       });
     } catch (error) {
@@ -310,6 +349,9 @@ export class Team {
       await delivery.sendText(route.message).catch(err => this.logReplyFailure(`bot=${botId}`, 'rejected', err));
       return { status: 'failed', summary: route.summary };
     }
+    const effectiveGoal = (route.kind === 'list_notice' || route.kind === 'direct_notice') && route.normalizedGoal
+      ? route.normalizedGoal
+      : goal;
 
     const replyContext = route.kind === 'dispatch' && parentId
       ? await this.fetchReplyContext(sessionBotId, parentId)
@@ -371,7 +413,7 @@ export class Team {
         bot,
         enabledBots: this.bots,
         config: this.config,
-        goal,
+        goal: effectiveGoal,
         now,
         requesterOpenId,
         botOwnerOpenId,
