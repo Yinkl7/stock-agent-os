@@ -1,6 +1,9 @@
 export { writeUsDailyArchive } from './archive.js';
 export {
   ALL_US_TRACKED_SYMBOLS,
+  buildUsLabelMap,
+  computeUsTotalTrackedCount,
+  resolveTrackedUsSymbols,
   US_INDICES,
   US_SECTORS,
   US_SEMICONDUCTOR_ETF,
@@ -34,6 +37,21 @@ export {
   renderUsFeishuBrief,
   renderUsFullMarkdown,
 } from './report.js';
+export {
+  handleUsWatchlistCommand,
+  isUsWatchlistCommand,
+  parseUsWatchlistAddInputs,
+  US_WATCHLIST_HELP,
+} from './watchlist-commands.js';
+export {
+  DEFAULT_US_TECH_STOCK_MAP,
+  MAX_CUSTOM_US_STOCKS,
+  resolveEffectiveUsTechGroups,
+  US_TICKER_PATTERN,
+  UsWatchlistStore,
+  type CustomUsStockEntry,
+  type UsWatchlistConfig,
+} from './watchlist-store.js';
 export {
   agyUsReportJsonSchema,
   agyUsReportSchema,

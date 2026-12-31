@@ -4,8 +4,9 @@ import {
   US_SECTORS,
   US_SEMICONDUCTOR_ETF,
   US_TECH_GROUPS,
-  US_TOTAL_TRACKED_COUNT,
+  computeUsTotalTrackedCount,
   type UsNamedSymbol,
+  type UsTechGroupSpec,
 } from './catalog.js';
 import { normalizeUsSymbol, type UsFallbackQuote, type UsQuoteSource } from './schemas.js';
 
@@ -17,7 +18,7 @@ export interface RankedUsItem {
 }
 
 export interface UsTechGroupRanked {
-  id: 'mega_cap' | 'semis' | 'software';
+  id: UsTechGroupSpec['id'];
   title: string;
   items: RankedUsItem[];
 }
@@ -158,7 +159,12 @@ function resolveConsensusTradingDate(snapshot: UsMarketSnapshot, nyDate: string)
     ?? candidates.map(q => q.date).reduce((latest, cur) => (cur > latest ? cur : latest));
 }
 
-export function buildUsReportData(snapshot: UsMarketSnapshot, nyDate: string, nyTimeText: string): UsReportData {
+export function buildUsReportData(
+  snapshot: UsMarketSnapshot,
+  nyDate: string,
+  nyTimeText: string,
+  techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS,
+): UsReportData {
   const tradingDate = resolveConsensusTradingDate(snapshot, nyDate);
   const staleQuotes: Record<string, UsDailyQuote> = {};
 
@@ -204,20 +210,20 @@ export function buildUsReportData(snapshot: UsMarketSnapshot, nyDate: string, ny
     US_SECTORS.map(spec => buildItem(spec, snapshot.quotes[spec.symbol])),
   );
 
-  const techGroups: UsTechGroupRanked[] = US_TECH_GROUPS.map(group => ({
+  const techGroupsRanked: UsTechGroupRanked[] = techGroups.map(group => ({
     id: group.id,
     title: group.title,
     items: sortByChangeDesc(group.stocks.map(spec => buildItem(spec, snapshot.quotes[spec.symbol]))),
   }));
 
-  const stats = recomputeCoverageStats(indices, sox, soxSource, smh, smhSource, sortedSectors, techGroups);
+  const stats = recomputeCoverageStats(indices, sox, soxSource, smh, smhSource, sortedSectors, techGroupsRanked);
 
   return {
     nyDate,
     nyTimeText,
     tradingDate,
     isMarketClosedToday: tradingDate < nyDate,
-    totalTracked: US_TOTAL_TRACKED_COUNT,
+    totalTracked: computeUsTotalTrackedCount(techGroups),
     ...stats,
     staleQuotes,
     indices,
@@ -229,7 +235,7 @@ export function buildUsReportData(snapshot: UsMarketSnapshot, nyDate: string, ny
     topSectors,
     bottomSectors,
     ...(xlkSector ? { xlkSector } : {}),
-    techGroups,
+    techGroups: techGroupsRanked,
   };
 }
 

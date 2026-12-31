@@ -5,7 +5,7 @@ export interface UsNamedSymbol {
 }
 
 export interface UsTechGroupSpec {
-  id: 'mega_cap' | 'semis' | 'software';
+  id: 'mega_cap' | 'semis' | 'software' | 'custom';
   title: string;
   stocks: readonly UsNamedSymbol[];
 }
@@ -80,13 +80,31 @@ export const US_TECH_GROUPS: readonly UsTechGroupSpec[] = [
   },
 ];
 
-export const ALL_US_TRACKED_SYMBOLS: readonly string[] = [
-  ...new Set([
-    ...US_SECTORS.map(item => item.symbol),
-    US_SEMICONDUCTOR_ETF.symbol,
-    ...US_TECH_GROUPS.flatMap(group => group.stocks.map(stock => stock.symbol)),
-  ]),
-];
+export function resolveTrackedUsSymbols(techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS): string[] {
+  return [
+    ...new Set([
+      ...US_SECTORS.map(item => item.symbol),
+      US_SEMICONDUCTOR_ETF.symbol,
+      ...techGroups.flatMap(group => group.stocks.map(stock => stock.symbol)),
+    ]),
+  ];
+}
+
+export function computeUsTotalTrackedCount(techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS): number {
+  return US_INDICES.length + 1 + resolveTrackedUsSymbols(techGroups).length;
+}
+
+export function buildUsLabelMap(techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS): Map<string, string> {
+  return new Map<string, string>([
+    ...US_INDICES.map(item => [item.symbol, item.label] as const),
+    ['SOX', '费城半导体指数 (SOX)'],
+    [US_SEMICONDUCTOR_ETF.symbol, US_SEMICONDUCTOR_ETF.label],
+    ...US_SECTORS.map(item => [item.symbol, item.label] as const),
+    ...techGroups.flatMap(group => group.stocks.map(stock => [stock.symbol, stock.label] as const)),
+  ]);
+}
+
+export const ALL_US_TRACKED_SYMBOLS: readonly string[] = resolveTrackedUsSymbols(US_TECH_GROUPS);
 
 // 3 大指数 + 费城半导体指数 (SOX) + 全部 ETF 与科技股
-export const US_TOTAL_TRACKED_COUNT = US_INDICES.length + 1 + ALL_US_TRACKED_SYMBOLS.length;
+export const US_TOTAL_TRACKED_COUNT = computeUsTotalTrackedCount(US_TECH_GROUPS);

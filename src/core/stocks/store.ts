@@ -2,13 +2,25 @@ import { z } from 'zod';
 import type { Stock } from '../market/types.js';
 import { JsonStore } from '../storage/json-store.js';
 import { mergeStockEvents, STOCK_EVENT_TYPES, type StockEventStatus } from './events.js';
+import { MAX_WATCHLIST_COST_PRICE, MAX_WATCHLIST_NOTE_LENGTH, roundCostPrice, sanitizeWatchlistNote } from './meta.js';
 
 export type { Stock, StockTarget } from '../market/types.js';
 
+export type WatchlistGroup = 'holding' | 'watch';
+
 export interface WatchlistStock extends Stock {
+  group?: WatchlistGroup;
+  costPrice?: number;
+  note?: string;
   tags?: string[];
   events?: StockEventStatus[];
   eventsRefreshedAt?: string;
+}
+
+export interface WatchlistMetaPatch {
+  group?: WatchlistGroup | null;
+  costPrice?: number | null;
+  note?: string | null;
 }
 
 const MAX_MANUAL_TAGS_PER_STOCK = 10;
@@ -25,11 +37,37 @@ const eventStatusSchema = z.strictObject({
 const stockSchema = z.strictObject({
   code: z.string().trim().min(1),
   name: z.string().trim().min(1),
+  group: z.enum(['holding', 'watch']).optional(),
+  costPrice: z.number().finite().positive().max(MAX_WATCHLIST_COST_PRICE).optional(),
+  note: z.string().trim().min(1).max(MAX_WATCHLIST_NOTE_LENGTH).optional(),
   tags: z.array(z.string().trim().min(1)).optional(),
   events: z.array(eventStatusSchema).optional(),
   eventsRefreshedAt: z.string().trim().min(1).optional(),
 });
 const listSchema = z.array(stockSchema);
+
+function composeWatchlistStock(base: WatchlistStock, overrides: Partial<WatchlistMetaPatch> & {
+  tags?: string[];
+  events?: StockEventStatus[];
+  eventsRefreshedAt?: string;
+} = {}): WatchlistStock {
+  const group = overrides.group === null ? undefined : (overrides.group ?? base.group);
+  const costPrice = overrides.costPrice === null ? undefined : (overrides.costPrice ?? base.costPrice);
+  const note = overrides.note === null ? undefined : (overrides.note ?? base.note);
+  const tags = overrides.tags ?? base.tags;
+  const events = overrides.events ?? base.events;
+  const eventsRefreshedAt = overrides.eventsRefreshedAt ?? base.eventsRefreshedAt;
+  return {
+    code: base.code,
+    name: base.name,
+    ...(group ? { group } : {}),
+    ...(costPrice !== undefined ? { costPrice } : {}),
+    ...(note ? { note } : {}),
+    ...(tags?.length ? { tags } : {}),
+    ...(events?.length ? { events } : {}),
+    ...(eventsRefreshedAt ? { eventsRefreshedAt } : {}),
+  };
+}
 
 export class StockListStore {
   private readonly store: JsonStore<WatchlistStock[]>;
@@ -189,13 +227,7 @@ export class StockListStore {
         }
       }
 
-      const nextStock: WatchlistStock = {
-        code: current.code,
-        name: current.name,
-        ...(nextTags.length ? { tags: nextTags } : {}),
-        ...(current.events?.length ? { events: current.events } : {}),
-        ...(current.eventsRefreshedAt ? { eventsRefreshedAt: current.eventsRefreshedAt } : {}),
-      };
+      const nextStock = composeWatchlistStock(current, { tags: nextTags });
       if (JSON.stringify(current) === JSON.stringify(nextStock)) {
         return { result: { status: 'updated' as const, stock: nextStock, added, removed } };
       }
@@ -203,6 +235,49 @@ export class StockListStore {
       return {
         next: nextStocks,
         result: { status: 'updated' as const, stock: nextStock, added, removed },
+      };
+    });
+  }
+
+  updateMeta(
+    code: string,
+    patch: WatchlistMetaPatch,
+  ): Promise<{ status: 'updated' | 'missing'; stock?: WatchlistStock }> {
+    const cleanCode = code.trim();
+    return this.store.update<{ status: 'updated' | 'missing'; stock?: WatchlistStock }>(stocks => {
+      const index = stocks.findIndex(item => item.code === cleanCode);
+      if (index < 0) {
+        return { result: { status: 'missing' as const } };
+      }
+      const current = stocks[index]!;
+      let normalizedCost = patch.costPrice;
+      if (typeof normalizedCost === 'number') {
+        if (!Number.isFinite(normalizedCost) || normalizedCost <= 0 || normalizedCost > MAX_WATCHLIST_COST_PRICE) {
+          throw new Error('invalid costPrice');
+        }
+        normalizedCost = roundCostPrice(normalizedCost);
+      }
+      let normalizedNote = patch.note;
+      if (typeof normalizedNote === 'string') {
+        const cleanNote = sanitizeWatchlistNote(normalizedNote);
+        if (!cleanNote || cleanNote.length > MAX_WATCHLIST_NOTE_LENGTH) {
+          throw new Error('invalid note');
+        }
+        normalizedNote = cleanNote;
+      }
+
+      const nextStock = composeWatchlistStock(current, {
+        ...(patch.group !== undefined ? { group: patch.group } : {}),
+        ...(normalizedCost !== undefined ? { costPrice: normalizedCost } : {}),
+        ...(normalizedNote !== undefined ? { note: normalizedNote } : {}),
+      });
+      if (JSON.stringify(current) === JSON.stringify(nextStock)) {
+        return { result: { status: 'updated' as const, stock: nextStock } };
+      }
+      const nextStocks = stocks.map((item, itemIdx) => (itemIdx === index ? nextStock : item));
+      return {
+        next: nextStocks,
+        result: { status: 'updated' as const, stock: nextStock },
       };
     });
   }
@@ -230,13 +305,10 @@ export class StockListStore {
         const mergedEvents = mergeStockEvents(stock.events, incoming ?? [], now);
         totalActiveEvents += mergedEvents.length;
         const nextRefreshedAt = markSet.has(stock.code) ? refreshedAt : stock.eventsRefreshedAt;
-        const nextStock: WatchlistStock = {
-          code: stock.code,
-          name: stock.name,
-          ...(stock.tags?.length ? { tags: stock.tags } : {}),
-          ...(mergedEvents.length ? { events: mergedEvents } : {}),
-          ...(nextRefreshedAt ? { eventsRefreshedAt: nextRefreshedAt } : {}),
-        };
+        const nextStock = composeWatchlistStock(stock, {
+          events: mergedEvents,
+          eventsRefreshedAt: nextRefreshedAt,
+        });
         if (JSON.stringify(stock.events ?? []) !== JSON.stringify(mergedEvents)) {
           updatedCodes.push(stock.code);
         }

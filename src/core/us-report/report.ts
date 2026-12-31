@@ -28,6 +28,10 @@ export function escapeTableCell(text: string): string {
   return sanitizeModelText(text).replace(/[\r\n]+/g, ' ').replaceAll('|', '｜').trim();
 }
 
+function escapeMarkdownInline(text: string): string {
+  return sanitizeModelText(text).replaceAll('*', '\\*');
+}
+
 function driverMap(enrichment?: UsNewsEnrichment): Map<string, string> {
   const map = new Map<string, string>();
   if (!enrichment) return map;
@@ -209,8 +213,11 @@ export function renderUsFullMarkdown(
     );
     for (const item of group.items) {
       const driver = escapeTableCell(drivers.get(item.spec.symbol) ?? '暂无额外新闻，随板块波动');
-      lines.push(`| **${item.spec.label}** | \`${item.spec.symbol}\` | ${formatItemPriceCell(item, data.tradingDate, true)} | **${formatItemChangeCell(item)}** | ${driver} |`);
+      lines.push(`| **${escapeTableCell(item.spec.label).replaceAll('*', '\\*')}** | \`${item.spec.symbol}\` | ${formatItemPriceCell(item, data.tradingDate, true)} | **${formatItemChangeCell(item)}** | ${driver} |`);
     }
+  }
+  if (!data.techGroups.length) {
+    lines.push('', '> 当前未追踪重点美股个股（可用 `/美股池添加 <代码>` 或 `/美股池重置` 恢复默认追踪池）。');
   }
 
   lines.push('', '---', '', '## 5. 数据来源说明', '');
@@ -299,17 +306,22 @@ export function renderUsFeishuBrief(
     mega_cap: '科技巨头与流媒体',
     semis: '半导体与硬件',
     software: '云软件/网安',
+    custom: '自选追踪美股',
   };
   for (const group of data.techGroups) {
     const itemsText = group.items.map(item => {
       const q = item.quote;
+      const shortName = escapeMarkdownInline(item.spec.shortName);
       if (!q) {
-        return `${item.spec.shortName} ${item.staleDate ? `暂缺（${formatStaleTag(item.staleDate, data.tradingDate)}）` : '暂无数据'}`;
+        return `${shortName} ${item.staleDate ? `暂缺（${formatStaleTag(item.staleDate, data.tradingDate)}）` : '暂无数据'}`;
       }
       const tag = item.quoteSource === 'agy_fallback' ? '，联网' : '';
-      return `${item.spec.shortName} ${formatSignedPct(q.changePct)}（${formatUsdPrice(q.close)}${tag}）`;
+      return `${shortName} ${formatSignedPct(q.changePct)}（${formatUsdPrice(q.close)}${tag}）`;
     }).join('、');
     lines.push(`- **${groupLabels[group.id]}**：${itemsText}`);
+  }
+  if (!data.techGroups.length) {
+    lines.push('- **重点个股**：当前未追踪个股（可用 `/美股池重置` 恢复默认追踪池）');
   }
 
   lines.push('', `📄 完整日报：\`${reportPathLabel}\``);

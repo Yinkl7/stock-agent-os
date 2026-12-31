@@ -1,13 +1,16 @@
+import { relative } from 'node:path';
 import type { BotConfig } from '../../app/config.js';
 import type { AkResult, DailyStockFlow, Stock, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
 import type { StockListStore } from '../stocks/store.js';
 import { formatShanghaiDate } from '../utils/date.js';
+import { writeWatchlistReviewArchive } from './archive.js';
 import {
   buildStockReview,
   extractQuoteBars,
   renderWatchlistReviewData,
   summarizeWatchlistReview,
+  type BenchmarkIndexQuote,
   type WatchlistReviewSummary,
 } from './metrics.js';
 
@@ -68,6 +71,10 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     netFlowYuan: item.netFlowYuan,
     amountYuan: item.amountYuan,
     flags: item.flags,
+    ...(item.group ? { group: item.group } : {}),
+    ...(item.costPrice !== undefined ? { costPrice: item.costPrice } : {}),
+    ...(item.costReturnPct !== undefined ? { costReturnPct: Number(item.costReturnPct.toFixed(2)) } : {}),
+    ...(item.note ? { note: item.note } : {}),
     ...(item.recentEvents?.length ? { recentEvents: item.recentEvents } : {}),
     ...(item.manualTags?.length ? { manualTags: item.manualTags } : {}),
   }));
@@ -87,6 +94,11 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     medianChangePct: summary.medianChangePct !== undefined ? Number(summary.medianChangePct.toFixed(2)) : undefined,
     totalAmountYuan: summary.totalAmountYuan,
     totalNetFlowYuan: summary.totalNetFlowYuan,
+    ...(summary.benchmarks?.length ? { benchmarks: summary.benchmarks } : {}),
+    ...(summary.excessVsShPct !== undefined ? { excessVsShPct: Number(summary.excessVsShPct.toFixed(2)) } : {}),
+    ...(summary.excessVsCsi300Pct !== undefined ? { excessVsCsi300Pct: Number(summary.excessVsCsi300Pct.toFixed(2)) } : {}),
+    ...(summary.holdingCount ? { holdingCount: summary.holdingCount } : {}),
+    ...(summary.holdingAvgChangePct !== undefined ? { holdingAvgChangePct: Number(summary.holdingAvgChangePct.toFixed(2)) } : {}),
     items: compactItems,
   };
 
@@ -95,8 +107,8 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
     `你的身份是 ${bot.id}（${bot.role}），本次负责基于程序传入的确定性盘后指标写自选股复盘点评。`,
     '以下 JSON 数据为本次从真实行情接口核对提取的唯一事实依据。请仅围绕这些量化事实分析，严禁编造任何未提供的新闻、公告、财报数字、价格预测或买卖指令，不作收益承诺。',
     '请直接撰写 200～350 个中文字符的「盘后复盘点评」，结构清晰、克制客观：',
-    '1. 整体强弱、涨跌结构与资金流向特征；',
-    '2. 点评 2～3 只重点领涨、领跌或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
+    '1. 整体强弱、涨跌结构、与大盘基准（如上证/沪深300）的相对强弱及资金流向特征；',
+    '2. 点评 2～3 只重点领涨、领跌、核心持仓（若存在）或异动股（结合当日涨跌幅、5日/20日累计强弱、量比及资金流向分析量价配合或背离）；',
     '3. 给出下一交易日可跟踪的观察要点（量能、关键波动或需核查事项，不提供买卖建议）。',
     '输出严格遵循 JSON schema，包含 action、text、targetBotId、instruction、capability 五个字段。必须输出 action="reply"，targetBotId=""，instruction=""，capability=""，并将点评正文放入 text。',
     `生成时刻：${formatShanghaiDate(now)}（北京时间）。`,
@@ -104,10 +116,29 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
   ].join('\n\n');
 }
 
+const BENCHMARK_SYMBOLS = ['sh000001', 'sz399001', 'sz399006', 'sh000300'] as const;
+
+function parseBenchmarkResults(results: AkResult[]): BenchmarkIndexQuote[] {
+  const out: BenchmarkIndexQuote[] = [];
+  for (const res of results) {
+    if ((res.status !== 'success' && res.status !== 'truncated') || !res.rows.length) continue;
+    const row = res.rows[0]!;
+    const close = typeof row['最新价'] === 'number' && Number.isFinite(row['最新价']) ? row['最新价'] : undefined;
+    const changePct = typeof row['涨跌幅'] === 'number' && Number.isFinite(row['涨跌幅']) ? row['涨跌幅'] : undefined;
+    const date = typeof row['日期'] === 'string' && row['日期'].trim() ? row['日期'].trim() : undefined;
+    const code = res.code || (typeof row['指数代码'] === 'string' ? row['指数代码'] : res.target);
+    const name = res.name || (typeof row['名称'] === 'string' ? row['名称'] : res.target);
+    if (close === undefined && changePct === undefined) continue;
+    out.push({ code, name, ...(close !== undefined ? { close } : {}), ...(changePct !== undefined ? { changePct } : {}), ...(date ? { date } : {}) });
+  }
+  return out;
+}
+
 export async function runWatchlistReview(params: {
   bot: BotConfig;
   goal: string;
   now: number;
+  reportDir?: string;
   stockStore: StockListStore;
   stockData: StockDataClient;
   runAi: RunAi;
@@ -120,8 +151,9 @@ export async function runWatchlistReview(params: {
   commentaryText?: string;
   candidates?: Stock[];
   emptyWatchlist?: boolean;
+  archiveRelPath?: string;
 }> {
-  const { bot, goal, now, stockStore, stockData, runAi, signal, onProgress } = params;
+  const { bot, goal, now, reportDir, stockStore, stockData, runAi, signal, onProgress } = params;
   signal.throwIfAborted();
 
   const stocks = await stockStore.list().catch(() => undefined);
@@ -154,7 +186,16 @@ export async function runWatchlistReview(params: {
   }
   signal.throwIfAborted();
 
-  onProgress?.(`正在拉取清单内 ${stocks.length} 只股票近 20 个交易日量价走势…`);
+  onProgress?.(`正在拉取清单内 ${stocks.length} 只股票近 20 个交易日量价走势与大盘基准…`);
+  const benchmarkPromise = stockData.query(
+    { kind: 'index', targets: [...BENCHMARK_SYMBOLS] },
+    signal,
+  ).catch(error => {
+    if (signal.aborted) return [] as AkResult[];
+    console.warn(`[盘后复盘] 大盘基准拉取失败，跳过超额对照：${error instanceof Error ? error.name : 'unknown'}`);
+    return [] as AkResult[];
+  });
+
   let quoteResults: AkResult[];
   try {
     quoteResults = await stockData.query({
@@ -171,12 +212,14 @@ export async function runWatchlistReview(params: {
     }
     quoteResults = [];
   }
+  const benchmarkResults = await benchmarkPromise;
   signal.throwIfAborted();
 
+  const benchmarks = parseBenchmarkResults(benchmarkResults);
   const barsByCode = new Map(quoteResults.map(result => [result.code ?? result.target, extractQuoteBars(result)]));
   const quoteAvailable = [...barsByCode.values()].some(bars => bars.length > 0);
   const reviews = stocks.map(stock => buildStockReview(stock, flowMap.get(stock.code), barsByCode.get(stock.code) ?? [], today, now));
-  const summary = summarizeWatchlistReview(reviews, today, thsAvailable, quoteAvailable);
+  const summary = summarizeWatchlistReview(reviews, today, thsAvailable, quoteAvailable, benchmarks);
 
   if (summary.covered === 0 && summary.staleItems.length === 0) {
     return { status: 'failed', answer: '未能获取到清单内任何股票的行情数据，请检查 AKTools 服务状态或清单股票代码。' };
@@ -192,28 +235,38 @@ export async function runWatchlistReview(params: {
     ? sortedCandidates
     : stocks.slice(0, 3).map(stock => ({ code: stock.code, name: stock.name }));
   onProgress?.('正在生成股票助手复盘点评…');
+  let commentaryText: string | undefined;
+  let answer = `${dataSection}\n\n> 注：AI 复盘点评暂未生成，以上盘后数据已完整核对。`;
   try {
     const aiResult = await runAi(bot, buildReviewPrompt(bot, summary, now), signal, now, goal);
     signal.throwIfAborted();
     if (aiResult.action === 'reply' && aiResult.text.trim()) {
-      const commentary = aiResult.text.trim();
-      return {
-        status: 'success',
-        answer: `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${commentary}`,
-        dataText: dataSection,
-        commentaryText: commentary,
-        candidates,
-      };
+      commentaryText = aiResult.text.trim();
+      answer = `${dataSection}\n\n---\n\n**股票助手复盘点评**\n${commentaryText}`;
     }
   } catch (error) {
     if (signal.aborted) throw error;
     console.warn(`[盘后复盘] AI 点评生成失败，已降级保留数据表：${error instanceof Error ? error.name : 'unknown'}`);
   }
 
+  let archiveRelPath: string | undefined;
+  if (reportDir) {
+    try {
+      const archived = await writeWatchlistReviewArchive(reportDir, summary.reportDate, answer);
+      const rel = relative(process.cwd(), archived.reportPath);
+      archiveRelPath = rel && !rel.startsWith('..') ? rel : archived.reportPath;
+      answer = `${answer}\n\n- 本地归档：\`${archiveRelPath}\``;
+    } catch (error) {
+      console.warn(`[盘后复盘] 本地归档写入失败 date=${summary.reportDate} error=${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  }
+
   return {
     status: 'success',
-    answer: `${dataSection}\n\n> 注：AI 复盘点评暂未生成，以上盘后数据已完整核对。`,
+    answer,
     dataText: dataSection,
+    ...(commentaryText ? { commentaryText } : {}),
     candidates,
+    ...(archiveRelPath ? { archiveRelPath } : {}),
   };
 }

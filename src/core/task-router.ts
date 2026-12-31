@@ -19,7 +19,7 @@ import type { Stock, StockDataClient } from './market/types.js';
 import { isWatchlistReviewCommand, isWatchlistReviewRequest } from './review/index.js';
 import type { ScheduleItem } from './schedule/store.js';
 import { isStockStatusRefreshCommand } from './stocks/events.js';
-import { isUsDailyReportCommand, isUsDailyReportRequest } from './us-report/index.js';
+import { isUsDailyReportCommand, isUsDailyReportRequest, isUsWatchlistCommand } from './us-report/index.js';
 
 export type ForcedTaskKind =
   | 'stock_lookup'
@@ -262,6 +262,9 @@ export function crossBotCommandRedirect(
   if (botId !== 'news-assistant' && STOCK_SLASH_PATTERN.test(text.trim())) {
     return `个人股票清单管理由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/股票列表\` 或 \`/股票添加 <代码>\`。`;
   }
+  if (botId !== 'news-assistant' && isUsWatchlistCommand(text)) {
+    return `自定义美股追踪池由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/美股池\`、\`/美股池添加 <代码>\` 或 \`/美股池删除 <代码>\`。`;
+  }
   if (botId !== 'news-assistant' && isMarketDataSlashCommand(text)) {
     return `A 股行情、资金流向与大盘指数查询由资讯助手负责，请向资讯助手或 ${leaderLabel} 发送 \`/行情 600519\`、\`/资金 贵州茅台\` 或 \`/大盘\`。`;
   }
@@ -467,7 +470,7 @@ export function taskPresentation(task: RunnableTask, scheduled: boolean): {
       };
     case 'us_daily_report':
       return {
-        initialDetail: '正在通过 AKTools 拉取 39 项美股收盘行情，随后联网检索 10 件大事与板块个股驱动，完成后将归档并推送简报。',
+        initialDetail: '正在通过 AKTools 拉取美股指数、板块与重点个股收盘行情，随后联网检索 10 件大事与板块个股驱动，完成后将归档并推送简报。',
         fallbackOnCardError: true,
         allowCard: true,
         sendTextAckWhenNoCard: false,

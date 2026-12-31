@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 export type UsQuoteSource = 'aktools' | 'agy_fallback';
 
+const MAX_US_STOCK_DRIVERS = 60;
+const MAX_US_FALLBACK_QUOTES = 70;
+
 export interface UsVixQuote {
   close: string;
   change: string;
@@ -140,9 +143,9 @@ export const usNewsSchema = z.strictObject({
   stockDrivers: z.array(z.strictObject({
     symbol: z.string().trim().min(1).max(16),
     driver: z.string().trim().min(1).max(300),
-  })).max(30),
+  })).max(MAX_US_STOCK_DRIVERS),
   sectorComments: z.array(usSectorCommentSchema).max(15).optional(),
-  fallbackQuotes: z.array(usFallbackQuoteSchema).max(45).optional(),
+  fallbackQuotes: z.array(usFallbackQuoteSchema).max(MAX_US_FALLBACK_QUOTES).optional(),
   summaryHighlights: z.string().trim().min(1).max(260),
   sources: z.array(z.string().trim().min(1).max(120)).max(20),
 });
@@ -210,7 +213,7 @@ export function parseUsNewsEnrichment(raw: unknown): UsNewsEnrichment {
       driver: clipText(entry.driver, 300),
     }))
     .filter(entry => entry.symbol && entry.driver)
-    .slice(0, 30);
+    .slice(0, MAX_US_STOCK_DRIVERS);
 
   const sectorComments = parsed.sectorComments
     .map(entry => ({
@@ -235,7 +238,7 @@ export function parseUsNewsEnrichment(raw: unknown): UsNewsEnrichment {
       && Number.isFinite(entry.changePct)
       && Math.abs(entry.changePct) <= 80,
     )
-    .slice(0, 45);
+    .slice(0, MAX_US_FALLBACK_QUOTES);
 
   const vix = parsed.vix
     ? {

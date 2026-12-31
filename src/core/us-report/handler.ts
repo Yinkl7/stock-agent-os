@@ -6,12 +6,12 @@ import type { CliProfile, RunAi } from '../protocol.js';
 import { formatNewYorkDateTime } from '../utils/date.js';
 import { writeUsDailyArchive } from './archive.js';
 import {
-  ALL_US_TRACKED_SYMBOLS,
-  US_INDICES,
+  buildUsLabelMap,
+  computeUsTotalTrackedCount,
+  resolveTrackedUsSymbols,
   US_SECTORS,
-  US_SEMICONDUCTOR_ETF,
   US_TECH_GROUPS,
-  US_TOTAL_TRACKED_COUNT,
+  type UsTechGroupSpec,
 } from './catalog.js';
 import { applyFallbackQuotes, buildUsReportData, type UsReportData } from './model.js';
 import {
@@ -31,21 +31,14 @@ import {
   usNewsJsonSchema,
   type UsNewsEnrichment,
 } from './schemas.js';
+import { resolveEffectiveUsTechGroups, type UsWatchlistStore } from './watchlist-store.js';
 
 const AKTOOLS_US_TIMEOUT_MS = 45_000;
 const MIN_AKTOOLS_COVERAGE_FOR_HYBRID = 10;
 
 const COMMAND_PATTERN = /^\/(?:美股日报|美股简报|美股资讯)(?:\s+(?:一下|今日|今天))?$/u;
-const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票|复盘)/i;
+const EXCLUDED_PREFIX = /^\/(?:帮助|help|功能|定时|股票|复盘|美股池)/i;
 const NATURAL_PATTERN = /(?:(?:今日|今天|每日|最新|盘后)?美股(?:每日)?(?:日报|简报|资讯日报|盘后日报|板块涨跌日报)|(?:生成|发送|查看|来份|来一份|帮我做个?)\s*(?:今日|今天)?美股(?:日报|简报))/u;
-
-const TRACKED_LABEL_MAP = new Map<string, string>([
-  ...US_INDICES.map(item => [item.symbol, item.label] as const),
-  ['SOX', '费城半导体指数 (SOX)'],
-  [US_SEMICONDUCTOR_ETF.symbol, US_SEMICONDUCTOR_ETF.label],
-  ...US_SECTORS.map(item => [item.symbol, item.label] as const),
-  ...US_TECH_GROUPS.flatMap(group => group.stocks.map(stock => [stock.symbol, stock.label] as const)),
-]);
 
 type UsReportBot = Pick<
   BotConfig,
@@ -89,14 +82,25 @@ function prependMarkdownNotice(markdown: string, notice: string): string {
   return `> ⚠️ ${notice}\n\n${trimmed}`;
 }
 
-export function buildAgyUsDailyPrompt(nyDate: string, nyTimeText: string): string {
+export function buildAgyUsDailyPrompt(
+  nyDate: string,
+  nyTimeText: string,
+  techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS,
+): string {
   const sectorListText = US_SECTORS.map(item => `${item.label}/\`${item.symbol}\``).join('、');
-  const techGroupLines = US_TECH_GROUPS.map(group => {
+  const techGroupLines = techGroups.map(group => {
     const label = group.title.replace(/（[^）]*）$/u, '');
     const stocks = group.stocks.map(stock => `${stock.label} \`${stock.symbol}\``).join('、');
     return `   - ${label}：${stocks}`;
   });
-  const totalTechCount = US_TECH_GROUPS.reduce((sum, group) => sum + group.stocks.length, 0);
+  const totalTechCount = techGroups.reduce((sum, group) => sum + group.stocks.length, 0);
+
+  const techSectionPrompt = totalTechCount > 0
+    ? [
+      `4. **科技板块与 ${totalTechCount} 只重点科技股追踪**：梳理信息技术（\`XLK\`）、费城半导体指数（\`SOX\`）与 \`SMH\` 表现及主线点评，并整理以下 ${totalTechCount} 只核心个股收盘价、涨跌幅与核心驱动消息（所有公司均按“中文名 (英文名)”标注，代码大写）：`,
+      ...techGroupLines,
+    ]
+    : ['4. **科技板块追踪**：梳理信息技术（`XLK`）、费城半导体指数（`SOX`）与 `SMH` 表现及主线点评（当前重点美股追踪池为空，无需列举个股）。'];
 
   return [
     '你是专业的美股财经资讯研究员。请仅使用 `search_web` 工具联网查证，不得读写本地文件、不得执行任何系统命令。',
@@ -105,8 +109,7 @@ export function buildAgyUsDailyPrompt(nyDate: string, nyTimeText: string): strin
     '1. **三大指数与 VIX**：标普 500（S&P 500）、纳斯达克综合（Nasdaq Composite）、道琼斯工业平均（Dow Jones）及恐慌指数（CBOE VIX）的最新收盘点位、涨跌幅、涨跌点数与波动原因。',
     '2. **影响美股的 10 件大事（截至当前美东日期）**：全面检索当天影响美股的 10 件大事（尽量覆盖宏观经济数据、美联储政策/利率预期、美债收益率/美元指数、地缘与贸易/出口管制政策、原油/黄金/比特币、重要公司财报/并购/监管与个股异动等，每条均须附具体数据/代码与对市场或板块的具体影响分析）。',
     `3. **标普 500 ${US_SECTORS.length} 大板块涨跌一览（按涨跌幅由高到低排列）**：覆盖全部 ${US_SECTORS.length} 个 GICS 板块（${sectorListText}）的收盘涨跌幅与收盘价。`,
-    `4. **科技板块与 ${totalTechCount} 只重点科技股追踪**：梳理信息技术（\`XLK\`）、费城半导体指数（\`SOX\`）与 \`SMH\` 表现及主线点评，并整理以下 ${totalTechCount} 只核心个股收盘价、涨跌幅与核心驱动消息（所有公司均按“中文名 (英文名)”标注，代码大写）：`,
-    ...techGroupLines,
+    ...techSectionPrompt,
     '请严格按 JSON Schema 输出三个字段（美元金额直接使用 `$` 符号，无需反斜杠转义）：',
     '- `fullMarkdown`：完整 Markdown 日报，以 `# 美股每日资讯与板块涨跌报告（YYYY-MM-DD）` 开头，依次包含交易日/休市说明、## 1. 大盘概览、## 2. 影响美股的重点大事（1-10 编号列表含影响分析）、## 3. 标普 500 十一大板块涨跌一览（Markdown 表格按由高到低排列）、## 4. 科技板块与重点科技股追踪（含主线点评与三大分组 Markdown 表格）、## 5. 数据来源说明。',
     '- `feishuBrief`：精简高密度飞书精华版简报，格式对齐：\n  首行 `> 美东时间 ...` 概括核心行情主线；\n  `**1. 三大指数（MM-DD 收盘）**`（含点位、涨跌幅与涨跌点数）；\n  `**2. 影响美股的 10 件大事（YYYY-MM-DD）**`（1-10 编号要点，每条带具体代码/数值或核心影响）；\n  `**3. 标普 11 大板块表现（MM-DD 收盘）**`（领涨前三、信息技术 `XLK` 与垫底表现）；\n  `**4. 科技板块重点个股（MM-DD 收盘）**`（半导体指数 `SOX` / `SMH` 与三大分组个股涨跌幅及收盘价汇总）。请勿在末尾附加本地文件路径（由程序统一追加）。',
@@ -115,11 +118,16 @@ export function buildAgyUsDailyPrompt(nyDate: string, nyTimeText: string): strin
   ].join('\n\n');
 }
 
-export function buildUsNewsPrompt(data: UsReportData, newsCli: 'agy' | 'claude' = 'agy'): string {
+export function buildUsNewsPrompt(
+  data: UsReportData,
+  newsCli: 'agy' | 'claude' = 'agy',
+  techGroups: readonly UsTechGroupSpec[] = US_TECH_GROUPS,
+): string {
   const searchTool = newsCli === 'agy' ? 'search_web' : 'WebSearch';
+  const labelMap = buildUsLabelMap(techGroups);
   const missingEntries = data.missingSymbols.map(symbol => ({
     symbol,
-    name: TRACKED_LABEL_MAP.get(symbol) ?? symbol,
+    name: labelMap.get(symbol) ?? symbol,
     staleDate: data.staleQuotes[symbol]?.date,
   }));
 
@@ -169,8 +177,12 @@ export function buildUsNewsPrompt(data: UsReportData, newsCli: 'agy' | 'claude' 
 
   const fallbackInstruction = missingEntries.length > 0
     ? `9. \`fallbackQuotes\`：仅针对以下 ${missingEntries.length} 个 AKTools 缺失或滞后标的，联网检索其 **${data.tradingDate}** 最新常规收盘价与涨跌幅（${missingEntries.map(m => `${m.symbol} ${m.name}`).join('、')}）；严禁返回已有精确行情的标的。若某标的实在查不到，跳过即可。`
-    : '9. `fallbackQuotes`：当前 39 项行情已全部由 AKTools 核对完毕，**必须输出空数组 `[]`**，不要把搜索轮次浪费在重复查询这些股价上。';
+    : `9. \`fallbackQuotes\`：当前 ${data.totalTracked} 项行情已全部由 AKTools 核对完毕，**必须输出空数组 \`[]\`**，不要把搜索轮次浪费在重复查询这些股价上。`;
 
+  const techCount = data.techGroups.reduce((sum, g) => sum + g.items.length, 0);
+  const stockDriversInstruction = techCount > 0
+    ? `3. \`stockDrivers\`：为 ${techCount} 只重点科技股尽量逐一补充简洁具体的当日驱动或板块联动归因（\`symbol\` 使用大写代码，如 \`NVDA\`、\`PLTR\`、\`NOW\`，避免大面积只写“暂无额外新闻，随板块波动”）。`
+    : '3. `stockDrivers`：当前未配置追踪个股，请输出空数组 `[]`。';
   const marketStatusInstruction = data.isMarketClosedToday
     ? `6. \`marketStatusNote\`：注意 AKTools 最新收盘日为 ${data.tradingDate}，早于当前美东日期 ${data.nyDate}。请联网核实 ${data.nyDate} 是美股休市日/尚未收盘，还是正常交易日但数据源尚未结算当日收盘，并给出准确说明。`
     : '6. `marketStatusNote`：明确核实当前美东日期是否为美股正常交易日、休市日或半日提前收盘日，并给出交易日状态说明。';
@@ -181,7 +193,7 @@ export function buildUsNewsPrompt(data: UsReportData, newsCli: 'agy' | 'claude' 
     `请通过 ${searchTool} 检索并整理以下内容，严格按 JSON Schema 输出：`,
     '1. `sectorComments`：为全部 11 个标普 500 板块 ETF（`XLK`, `XLC`, `XLY`, `XLP`, `XLF`, `XLV`, `XLI`, `XLE`, `XLB`, `XLU`, `XLRE`）各写 1 句 15–30 字的当日表现简评（结合下方 `sectors` 涨跌幅与市场主线）。',
     '2. `techSummary`：概括信息技术（`XLK`）、半导体（`SOX`/`SMH`）与软件板块的核心强弱分化原因。',
-    '3. `stockDrivers`：为 23 只重点科技股尽量逐一补充简洁具体的当日驱动或板块联动归因（`symbol` 使用大写代码，如 `NVDA`、`PLTR`、`NOW`，避免大面积只写“暂无额外新闻，随板块波动”）。',
+    stockDriversInstruction,
     '4. `summaryHighlights`：提炼 1 句用于汇总台账的单行摘要（不超过 120 字，不含换行）。',
     '5. `sources`：列出本次参考的主要财经媒体或官方平台名称（如 Reuters、CNBC、Investing.com、MarketWatch 等）。',
     `当前美东时间为 ${data.nyTimeText}（美东日期 ${data.nyDate}），程序已从 AKTools 核对 ${data.aktoolsCoveredCount}/${data.totalTracked} 项美股最新收盘数据（最新交易日 ${data.tradingDate}）。`,
@@ -201,11 +213,12 @@ async function fetchUsNewsEnrichment(params: {
   now: number;
   newsCli: 'agy' | 'claude';
   baseData: UsReportData;
+  techGroups: readonly UsTechGroupSpec[];
   runAi: RunAi;
   signal: AbortSignal;
   onProgress?: (detail: string) => void;
 }): Promise<{ enrichment?: UsNewsEnrichment; fallbackNote?: string }> {
-  const { bot, goal, now, newsCli, baseData, runAi, signal, onProgress } = params;
+  const { bot, goal, now, newsCli, baseData, techGroups, runAi, signal, onProgress } = params;
   if (newsCli === 'claude' && bot.defaultCli !== 'claude') {
     return { fallbackNote: '当前资讯助手未配置 Claude CLI，仅输出精确行情数据。' };
   }
@@ -235,7 +248,7 @@ async function fetchUsNewsEnrichment(params: {
     };
 
   try {
-    const aiResult = await runAi(bot, buildUsNewsPrompt(baseData, newsCli), signal, now, goal, profile);
+    const aiResult = await runAi(bot, buildUsNewsPrompt(baseData, newsCli, techGroups), signal, now, goal, profile);
     signal.throwIfAborted();
     return { enrichment: parseUsNewsEnrichment(JSON.parse(aiResult.text)) };
   } catch (error) {
@@ -251,12 +264,13 @@ export async function runUsDailyReport(params: {
   now: number;
   reportDir: string;
   newsCli?: 'agy' | 'claude';
+  usWatchlistStore?: UsWatchlistStore;
   stockData: StockDataClient;
   runAi: RunAi;
   signal: AbortSignal;
   onProgress?: (detail: string) => void;
 }): Promise<{ status: 'success' | 'failed'; answer: string }> {
-  const { bot, goal, now, reportDir, newsCli = 'agy', stockData, runAi, signal, onProgress } = params;
+  const { bot, goal, now, reportDir, newsCli = 'agy', usWatchlistStore, stockData, runAi, signal, onProgress } = params;
   signal.throwIfAborted();
 
   const { nyDate, nyTimeText } = formatNewYorkDateTime(now);
@@ -266,16 +280,23 @@ export async function runUsDailyReport(params: {
     return { status: 'failed', answer: '当前数据源未接入美股行情接口，无法生成美股日报。' };
   }
 
+  const effectiveTechGroups = usWatchlistStore
+    ? resolveEffectiveUsTechGroups(await usWatchlistStore.load().catch(() => undefined))
+    : US_TECH_GROUPS;
+  const trackedSymbols = resolveTrackedUsSymbols(effectiveTechGroups);
+  const totalTracked = computeUsTotalTrackedCount(effectiveTechGroups);
+  const trackedTechCount = effectiveTechGroups.reduce((sum, g) => sum + g.stocks.length, 0);
+
   let snapshot: UsMarketSnapshot | undefined;
   let aktoolsErrorReason: string | undefined;
 
   if (stockData.fetchUsMarketSnapshot) {
-    onProgress?.(`正在通过 AKTools 拉取美股三大指数、SOX、11 大板块 ETF 与 23 只重点科技股行情（${US_TOTAL_TRACKED_COUNT} 项）…`);
+    onProgress?.(`正在通过 AKTools 拉取美股三大指数、SOX、11 大板块 ETF 与 ${trackedTechCount} 只重点美股行情（${totalTracked} 项）…`);
     const akTimeout = AbortSignal.timeout(AKTOOLS_US_TIMEOUT_MS);
     const akSignal = AbortSignal.any([signal, akTimeout]);
     let lastProgressReported = 0;
     try {
-      snapshot = await stockData.fetchUsMarketSnapshot(ALL_US_TRACKED_SYMBOLS, akSignal, (done, total) => {
+      snapshot = await stockData.fetchUsMarketSnapshot(trackedSymbols, akSignal, (done, total) => {
         if (done === total || done - lastProgressReported >= 7) {
           lastProgressReported = done;
           onProgress?.(`正在通过 AKTools 拉取美股收盘行情（已完成 ${done}/${total} 项）…`);
@@ -291,7 +312,7 @@ export async function runUsDailyReport(params: {
     aktoolsErrorReason = '未接入 AKTools 美股接口';
   }
 
-  const baseData = snapshot ? buildUsReportData(snapshot, nyDate, nyTimeText) : undefined;
+  const baseData = snapshot ? buildUsReportData(snapshot, nyDate, nyTimeText, effectiveTechGroups) : undefined;
   const canUseHybrid = newsCli === 'agy'
     ? Boolean(baseData && baseData.aktoolsCoveredCount >= MIN_AKTOOLS_COVERAGE_FOR_HYBRID)
     : Boolean(baseData && baseData.aktoolsCoveredCount > 0);
@@ -311,7 +332,7 @@ export async function runUsDailyReport(params: {
     try {
       const aiResult = await runAi(
         bot,
-        buildAgyUsDailyPrompt(nyDate, nyTimeText),
+        buildAgyUsDailyPrompt(nyDate, nyTimeText, effectiveTechGroups),
         signal,
         now,
         goal,
@@ -336,7 +357,7 @@ export async function runUsDailyReport(params: {
 
     const degradeNotice = aktoolsErrorReason
       ? `本机 AKTools 行情暂不可用（${aktoolsErrorReason}），本次行情由 Antigravity (agy) 联网检索兜底（个别冷门标的可能存在口径偏差）。`
-      : `本机 AKTools 仅获取 ${baseData?.aktoolsCoveredCount ?? 0}/${US_TOTAL_TRACKED_COUNT} 项有效行情，本次已自动切换为 Antigravity (agy) 全量联网兜底。`;
+      : `本机 AKTools 仅获取 ${baseData?.aktoolsCoveredCount ?? 0}/${totalTracked} 项有效行情，本次已自动切换为 Antigravity (agy) 全量联网兜底。`;
 
     const fullMarkdownWithNotice = prependMarkdownNotice(report.fullMarkdown, degradeNotice);
     const briefWithNotice = `> ⚠️ ${degradeNotice}\n\n${report.feishuBrief.trimStart()}`;
@@ -366,6 +387,7 @@ export async function runUsDailyReport(params: {
     now,
     newsCli,
     baseData: verifiedBaseData,
+    techGroups: effectiveTechGroups,
     runAi,
     signal,
     onProgress,

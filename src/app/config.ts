@@ -39,6 +39,8 @@ export type Config = Omit<z.infer<typeof configSchema>, 'bots' | 'maxConcurrentT
   usReportDir?: string;
   stockAnalysisDir?: string;
   stockCompareDir?: string;
+  watchlistReviewDir?: string;
+  usWatchlistPath?: string;
 };
 
 export function defaultBotOwnerEnvName(botId: string): string {
@@ -87,6 +89,9 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     schedulePath: resolve(baseDirectory, 'config/schedules/owner.json'),
     usReportDir: resolve(baseDirectory, 'reports/us-daily'),
     stockAnalysisDir: resolve(baseDirectory, 'reports/stock-analysis'),
+    stockCompareDir: resolve(baseDirectory, 'reports/stock-compare'),
+    watchlistReviewDir: resolve(baseDirectory, 'reports/watchlist-review'),
+    usWatchlistPath: resolve(baseDirectory, 'config/us-watchlist.json'),
   };
 }
 

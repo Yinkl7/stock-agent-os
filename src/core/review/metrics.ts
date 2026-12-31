@@ -1,6 +1,6 @@
 import type { AkResult, DailyStockFlow } from '../market/types.js';
 import { getActiveStockEvents } from '../stocks/events.js';
-import type { WatchlistStock } from '../stocks/store.js';
+import type { WatchlistGroup, WatchlistStock } from '../stocks/store.js';
 
 export interface QuoteBar {
   date: string;
@@ -13,12 +13,24 @@ export interface QuoteBar {
   turnoverRate: number;
 }
 
+export interface BenchmarkIndexQuote {
+  code: string;
+  name: string;
+  close?: number;
+  changePct?: number;
+  date?: string;
+}
+
 export interface WatchlistStockReview {
   code: string;
   name: string;
   source: 'ths_flow' | 'quote_fallback' | 'unavailable';
   dataDate: string;
   stale?: boolean;
+  group?: WatchlistGroup;
+  costPrice?: number;
+  costReturnPct?: number;
+  note?: string;
   price?: number;
   changePct?: number;
   change5dPct?: number;
@@ -48,6 +60,12 @@ export interface WatchlistReviewSummary {
   medianChangePct?: number;
   totalAmountYuan: number;
   totalNetFlowYuan?: number;
+  benchmarks?: BenchmarkIndexQuote[];
+  excessVsShPct?: number;
+  excessVsCsi300Pct?: number;
+  holdingCount?: number;
+  holdingAvgChangePct?: number;
+  holdingExcessVsCsi300Pct?: number;
   items: WatchlistStockReview[];
   staleItems: WatchlistStockReview[];
   topGainers: WatchlistStockReview[];
@@ -116,6 +134,9 @@ export function buildStockReview(
       name: stock.name,
       source: 'unavailable',
       dataDate: today,
+      ...(stock.group ? { group: stock.group } : {}),
+      ...(stock.costPrice !== undefined ? { costPrice: stock.costPrice } : {}),
+      ...(stock.note ? { note: stock.note } : {}),
       flags: [],
       ...(recentEvents.length ? { recentEvents } : {}),
       ...(manualTags.length ? { manualTags } : {}),
@@ -192,11 +213,19 @@ export function buildStockReview(
     flags.push(netFlowYuan > 0 ? '资金大幅净流入' : '资金大幅净流出');
   }
 
+  const costReturnPct = stock.costPrice !== undefined && stock.costPrice > 0
+    ? pctChange(price, stock.costPrice)
+    : undefined;
+
   return {
     code: stock.code,
     name: stock.name,
     source,
     dataDate,
+    ...(stock.group ? { group: stock.group } : {}),
+    ...(stock.costPrice !== undefined ? { costPrice: stock.costPrice } : {}),
+    ...(costReturnPct !== undefined ? { costReturnPct } : {}),
+    ...(stock.note ? { note: stock.note } : {}),
     price,
     ...(changePct !== undefined ? { changePct } : {}),
     ...(change5dPct !== undefined ? { change5dPct } : {}),
@@ -219,6 +248,7 @@ export function summarizeWatchlistReview(
   today: string,
   thsAvailable: boolean,
   quoteAvailable = items.some(item => item.source === 'quote_fallback' || item.change5dPct !== undefined),
+  benchmarks?: readonly BenchmarkIndexQuote[],
 ): WatchlistReviewSummary {
   const thsDates = items.filter(item => item.source === 'ths_flow').map(item => item.dataDate);
   const coveredDates = items.filter(item => item.source !== 'unavailable').map(item => item.dataDate);
@@ -269,6 +299,29 @@ export function summarizeWatchlistReview(
   const topLosers = withChange.filter(item => item.changePct < 0).slice(-3).reverse();
   const flagged = activeCovered.filter(item => item.flags.length > 0);
 
+  const validBenchmarks = benchmarks?.filter(b => b.close !== undefined || b.changePct !== undefined) ?? [];
+  const matchBenchmark = (code: string) => validBenchmarks.find(b =>
+    b.code === code
+    && b.changePct !== undefined
+    && (!b.date || b.date === reportDate));
+  const shBench = matchBenchmark('sh000001');
+  const csiBench = matchBenchmark('sh000300');
+  const excessVsShPct = avgChangePct !== undefined && shBench?.changePct !== undefined
+    ? avgChangePct - shBench.changePct
+    : undefined;
+  const excessVsCsi300Pct = avgChangePct !== undefined && csiBench?.changePct !== undefined
+    ? avgChangePct - csiBench.changePct
+    : undefined;
+
+  const holdingItems = withChange.filter(item => item.group === 'holding');
+  const holdingCount = holdingItems.length;
+  const holdingAvgChangePct = holdingCount > 0
+    ? holdingItems.reduce((sum, item) => sum + item.changePct, 0) / holdingCount
+    : undefined;
+  const holdingExcessVsCsi300Pct = holdingAvgChangePct !== undefined && csiBench?.changePct !== undefined
+    ? holdingAvgChangePct - csiBench.changePct
+    : undefined;
+
   return {
     reportDate,
     thsAvailable,
@@ -282,6 +335,12 @@ export function summarizeWatchlistReview(
     ...(medianChangePct !== undefined ? { medianChangePct } : {}),
     totalAmountYuan,
     ...(totalNetFlowYuan !== undefined ? { totalNetFlowYuan } : {}),
+    ...(validBenchmarks.length ? { benchmarks: validBenchmarks } : {}),
+    ...(excessVsShPct !== undefined ? { excessVsShPct } : {}),
+    ...(excessVsCsi300Pct !== undefined ? { excessVsCsi300Pct } : {}),
+    ...(holdingCount > 0 ? { holdingCount } : {}),
+    ...(holdingAvgChangePct !== undefined ? { holdingAvgChangePct } : {}),
+    ...(holdingExcessVsCsi300Pct !== undefined ? { holdingExcessVsCsi300Pct } : {}),
     items: sorted,
     staleItems,
     topGainers,
@@ -304,8 +363,8 @@ export function formatSignedPct(value: number | undefined): string {
   return `${sign}${value.toFixed(2)}%`;
 }
 
-function escapeMarkdownName(name: string): string {
-  return name.replaceAll('*', '\\*');
+function escapeMarkdownInline(text: string): string {
+  return text.replace(/([*`~])/g, '\\$1');
 }
 
 function sourceNote(summary: WatchlistReviewSummary): string {
@@ -323,58 +382,101 @@ export function renderWatchlistReviewData(summary: WatchlistReviewSummary): stri
     '**1. 整体表现**',
     `- 涨跌分布：上涨 ${summary.upCount} 只 · 平盘 ${summary.flatCount} 只 · 下跌 ${summary.downCount} 只`,
     `- 等权均值：${formatSignedPct(summary.avgChangePct)} ｜ 中位数：${formatSignedPct(summary.medianChangePct)}`,
-    `- 合计成交额：${formatYuan(summary.totalAmountYuan)}${summary.totalNetFlowYuan !== undefined ? ` ｜ 合计资金净流入：${formatYuan(summary.totalNetFlowYuan, true)}` : ''}`,
+    '- 合计成交额：' + `${formatYuan(summary.totalAmountYuan)}${summary.totalNetFlowYuan !== undefined ? ` ｜ 合计资金净流入：${formatYuan(summary.totalNetFlowYuan, true)}` : ''}`,
   ];
+
+  if (summary.benchmarks?.length) {
+    const benchText = summary.benchmarks.map(b => {
+      const pts = b.close !== undefined ? `${b.close.toFixed(2)}` : '-';
+      return `${b.name} ${pts} (${formatSignedPct(b.changePct)})`;
+    }).join(' · ');
+    lines.push(`- 大盘基准：${benchText}`);
+  }
+  const excessParts: string[] = [];
+  if (summary.excessVsShPct !== undefined) excessParts.push(`相对上证 ${formatSignedPct(summary.excessVsShPct)}`);
+  if (summary.excessVsCsi300Pct !== undefined) excessParts.push(`相对沪深300 ${formatSignedPct(summary.excessVsCsi300Pct)}`);
+  if (summary.holdingCount && summary.holdingAvgChangePct !== undefined) {
+    let holdingExcess = '';
+    if (summary.holdingExcessVsCsi300Pct !== undefined) {
+      const relation = summary.holdingExcessVsCsi300Pct > 0
+        ? '跑赢沪深300'
+        : summary.holdingExcessVsCsi300Pct < 0
+          ? '弱于沪深300'
+          : '持平沪深300';
+      holdingExcess = `（${relation} ${formatSignedPct(summary.holdingExcessVsCsi300Pct)}）`;
+    }
+    excessParts.push(`核心持仓(${summary.holdingCount}只)均值 ${formatSignedPct(summary.holdingAvgChangePct)}${holdingExcess}`);
+  }
+  if (excessParts.length) {
+    lines.push(`- 相对强弱：${excessParts.join(' ｜ ')}`);
+  }
 
   if (summary.topGainers.length || summary.topLosers.length || summary.flagged.length) {
     lines.push('', '**2. 领涨领跌与异动聚焦**');
     if (summary.topGainers.length) {
-      lines.push(`- 领涨前${summary.topGainers.length}：${summary.topGainers.map(item => `${escapeMarkdownName(item.name)}(${formatSignedPct(item.changePct)})`).join('、')}`);
+      lines.push(`- 领涨前${summary.topGainers.length}：${summary.topGainers.map(item => `${escapeMarkdownInline(item.name)}(${formatSignedPct(item.changePct)})`).join('、')}`);
     }
     if (summary.topLosers.length) {
-      lines.push(`- 领跌前${summary.topLosers.length}：${summary.topLosers.map(item => `${escapeMarkdownName(item.name)}(${formatSignedPct(item.changePct)})`).join('、')}`);
+      lines.push(`- 领跌前${summary.topLosers.length}：${summary.topLosers.map(item => `${escapeMarkdownInline(item.name)}(${formatSignedPct(item.changePct)})`).join('、')}`);
     }
     for (const item of summary.flagged.slice(0, 8)) {
       const statusParts = [
         ...(item.recentEvents ?? []),
-        ...(item.manualTags ?? []).map(tag => `#${tag}`),
+        ...(item.manualTags ?? []).map(tag => `#${escapeMarkdownInline(tag)}`),
       ];
       const statusTag = statusParts.length ? ` ｜ 近期状态：${statusParts.join('、')}` : '';
-      lines.push(`- 异动 **${escapeMarkdownName(item.name)}** \`${item.code}\`：${item.flags.join('、')}（当日 ${formatSignedPct(item.changePct)}）${statusTag}`);
+      lines.push(`- 异动 **${escapeMarkdownInline(item.name)}** \`${item.code}\`：${item.flags.join('、')}（当日 ${formatSignedPct(item.changePct)}）${statusTag}`);
     }
   }
 
+  const formatDetailRow = (item: WatchlistStockReview) => {
+    const parts = [
+      `${item.price!.toFixed(2)}（**${formatSignedPct(item.changePct)}**）`,
+      `换手 ${item.turnoverRate!.toFixed(2)}%`,
+      `成交 ${formatYuan(item.amountYuan!)}`,
+    ];
+    if (item.netFlowYuan !== undefined) parts.push(`净流 ${formatYuan(item.netFlowYuan, true)}`);
+    if (item.volumeRatio5d !== undefined) parts.push(`量比 ${item.volumeRatio5d.toFixed(2)}x`);
+    if (item.change5dPct !== undefined) parts.push(`5日 ${formatSignedPct(item.change5dPct)}`);
+    if (item.change20dPct !== undefined) parts.push(`20日 ${formatSignedPct(item.change20dPct)}`);
+    if (item.costPrice !== undefined) {
+      parts.push(`成本 ${item.costPrice.toFixed(2)}${item.costReturnPct !== undefined ? `(${formatSignedPct(item.costReturnPct)})` : ''}`);
+    }
+    const groupPrefix = item.group === 'holding' ? '[持仓] ' : item.group === 'watch' ? '[观察] ' : '';
+    const fallbackTag = item.source === 'quote_fallback' ? ` [${item.dataDate} 日线]` : '';
+    const flagTag = item.flags.length ? ` ｜ ${item.flags.join('、')}` : '';
+    const statusParts = [
+      ...(item.recentEvents ?? []),
+      ...(item.manualTags ?? []).map(tag => `#${escapeMarkdownInline(tag)}`),
+      ...(item.note ? [`备注:${escapeMarkdownInline(item.note)}`] : []),
+    ];
+    const statusTag = statusParts.length ? ` ｜ 状态：${statusParts.join('、')}` : '';
+    return `- ${groupPrefix}**${escapeMarkdownInline(item.name)}** \`${item.code}\`${fallbackTag}：${parts.join('｜')}${flagTag}${statusTag}`;
+  };
+
   const covered = summary.items.filter(item => item.source !== 'unavailable' && !item.stale);
   if (covered.length) {
-    lines.push('', '**3. 个股明细（按当日涨跌幅排序）**');
-    for (const item of covered) {
-      const parts = [
-        `${item.price!.toFixed(2)}（**${formatSignedPct(item.changePct)}**）`,
-        `换手 ${item.turnoverRate!.toFixed(2)}%`,
-        `成交 ${formatYuan(item.amountYuan!)}`,
-      ];
-      if (item.netFlowYuan !== undefined) parts.push(`净流 ${formatYuan(item.netFlowYuan, true)}`);
-      if (item.volumeRatio5d !== undefined) parts.push(`量比 ${item.volumeRatio5d.toFixed(2)}x`);
-      if (item.change5dPct !== undefined) parts.push(`5日 ${formatSignedPct(item.change5dPct)}`);
-      if (item.change20dPct !== undefined) parts.push(`20日 ${formatSignedPct(item.change20dPct)}`);
-      const fallbackTag = item.source === 'quote_fallback' ? ` [${item.dataDate} 日线]` : '';
-      const flagTag = item.flags.length ? ` ｜ ${item.flags.join('、')}` : '';
-      const statusParts = [
-        ...(item.recentEvents ?? []),
-        ...(item.manualTags ?? []).map(tag => `#${tag}`),
-      ];
-      const statusTag = statusParts.length ? ` ｜ 状态：${statusParts.join('、')}` : '';
-      lines.push(`- **${escapeMarkdownName(item.name)}** \`${item.code}\`${fallbackTag}：${parts.join('｜')}${flagTag}${statusTag}`);
+    const holdingCovered = covered.filter(item => item.group === 'holding');
+    const otherCovered = covered.filter(item => item.group !== 'holding');
+    const ordered = holdingCovered.length ? [...holdingCovered, ...otherCovered] : covered;
+    lines.push(
+      '',
+      holdingCovered.length
+        ? '**3. 个股明细（持仓优先，组内按当日涨跌幅排序）**'
+        : '**3. 个股明细（按当日涨跌幅排序）**',
+    );
+    for (const item of ordered) {
+      lines.push(formatDetailRow(item));
     }
   }
 
   if (summary.staleItems.length) {
-    lines.push('', `> 非当日数据（${summary.staleItems.length} 只，疑似停牌或日线延迟，未计入今日涨跌统计）：${summary.staleItems.map(item => `${escapeMarkdownName(item.name)}(${item.code}, ${item.dataDate} ${formatSignedPct(item.changePct)})`).join('、')}`);
+    lines.push('', `> 非当日数据（${summary.staleItems.length} 只，疑似停牌或日线延迟，未计入今日涨跌统计）：${summary.staleItems.map(item => `${escapeMarkdownInline(item.name)}(${item.code}, ${item.dataDate} ${formatSignedPct(item.changePct)})`).join('、')}`);
   }
 
   const missing = summary.items.filter(item => item.source === 'unavailable');
   if (missing.length) {
-    lines.push('', `> 暂无行情数据（${missing.length} 只，可能停牌或接口异常）：${missing.map(item => `${escapeMarkdownName(item.name)}(${item.code})`).join('、')}`);
+    lines.push('', `> 暂无行情数据（${missing.length} 只，可能停牌或接口异常）：${missing.map(item => `${escapeMarkdownInline(item.name)}(${item.code})`).join('、')}`);
   }
 
   return lines.join('\n');

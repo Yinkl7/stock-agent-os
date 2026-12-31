@@ -29,6 +29,7 @@ import {
   type ForcedTaskKind,
 } from './task-router.js';
 import { failureDetails, TaskSessionManager, type DeliveryChannel } from './task-session.js';
+import { handleUsWatchlistCommand, isUsWatchlistCommand, UsWatchlistStore } from './us-report/index.js';
 
 export type { RunAi } from './protocol.js';
 
@@ -58,6 +59,7 @@ export class Team {
   private readonly sessions = new TaskSessionManager();
   private readonly bots: Map<string, BotConfig>;
   private readonly stocks: StockModule;
+  private readonly usWatchlistStore: UsWatchlistStore;
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: ScheduleRunner;
   private readonly stockData: StockDataClient;
@@ -74,6 +76,7 @@ export class Team {
     this.bots = new Map(config.bots.filter(bot => bot.enabled).map(bot => [bot.id, bot]));
     this.stockData = stockData ?? new AkTools();
     this.stocks = new StockModule(config.stockListPath ?? resolve('config/stocks/owner.json'), this.stockData);
+    this.usWatchlistStore = new UsWatchlistStore(config.usWatchlistPath ?? resolve('config/us-watchlist.json'));
     this.scheduleStore = new ScheduleStore(config.schedulePath ?? resolve('config/schedules/owner.json'));
     this.scheduler = new ScheduleRunner(this.scheduleStore, item => this.executeScheduledTask(item));
     this.announcementReader = announcementReader ?? new AnnouncementReader();
@@ -184,6 +187,15 @@ export class Team {
       return;
     }
     if (canManageStocks) {
+      if (isUsWatchlistCommand(message.text)) {
+        await handleUsWatchlistCommand({
+          message,
+          store: this.usWatchlistStore,
+          ownerOpenId: botOwnerOpenId,
+          respond: text => this.reply(botId, message.messageId, text),
+        });
+        return;
+      }
       const handledText = await this.stocks.tryHandleText({
         message,
         ownerOpenId: botOwnerOpenId,
@@ -438,6 +450,7 @@ export class Team {
         delivery,
         session,
         stocks: this.stocks,
+        usWatchlistStore: this.usWatchlistStore,
         stockData: this.stockData,
         announcementReader: this.announcementReader,
         runAi: this.runAi,

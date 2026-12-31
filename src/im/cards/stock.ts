@@ -7,6 +7,9 @@ export interface StockListCardEventBadge {
 }
 
 export interface StockListCardEntry extends StockCardEntry {
+  groupLabel?: string;
+  costPrice?: number;
+  note?: string;
   tags?: string[];
   eventBadges?: StockListCardEventBadge[];
 }
@@ -47,12 +50,17 @@ const PREVIEW_DISPLAY_LIMIT = 40;
 const STOCK_LIST_PAGE_SIZE = 30;
 
 function formatStockRowMarkdown(stock: StockListCardEntry): string {
-  const titleLine = `**\`${stock.code}\`** ${escapeFeishuMarkdown(stock.name)}`;
+  const groupPrefix = stock.groupLabel
+    ? `${stock.groupLabel === '持仓' ? '💼' : '👀'}${escapeFeishuMarkdown(stock.groupLabel)} `
+    : '';
+  const costSuffix = stock.costPrice !== undefined ? ` · 成本 ${stock.costPrice.toFixed(2)}` : '';
+  const titleLine = `**\`${stock.code}\`** ${groupPrefix}${escapeFeishuMarkdown(stock.name)}${costSuffix}`;
   const badgeTexts = (stock.eventBadges ?? []).map(badge =>
     `${badge.isRisk ? '⚠️' : '📌'}${escapeFeishuMarkdown(badge.label)}(${escapeFeishuMarkdown(badge.date)})`,
   );
   const tagTexts = (stock.tags ?? []).map(tag => `🏷️${escapeFeishuMarkdown(tag)}`);
-  const metaParts = [...badgeTexts, ...tagTexts];
+  const noteTexts = stock.note ? [`📝${escapeFeishuMarkdown(stock.note)}`] : [];
+  const metaParts = [...badgeTexts, ...tagTexts, ...noteTexts];
   if (!metaParts.length) return titleLine;
   return `${titleLine}\n${metaParts.join(' · ')}`;
 }

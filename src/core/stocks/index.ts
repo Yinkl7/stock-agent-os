@@ -25,7 +25,19 @@ export {
   type StockEventType,
 } from './events.js';
 export { recordWatchlistEventsFromNotices, runWatchlistStatusRefresh } from './status-refresh.js';
-export { StockListStore, type WatchlistStock } from './store.js';
+export {
+  formatStockMetaText,
+  formatWatchlistGroupLabel,
+  parseStockCostCommandArgs,
+  parseStockGroupCommandArgs,
+  parseStockNoteCommandArgs,
+} from './meta.js';
+export {
+  StockListStore,
+  type WatchlistGroup,
+  type WatchlistMetaPatch,
+  type WatchlistStock,
+} from './store.js';
 
 export class StockModule {
   readonly store: StockListStore;

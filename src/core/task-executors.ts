@@ -26,7 +26,7 @@ import {
 } from './stocks/index.js';
 import type { RunnableTask } from './task-router.js';
 import { failureDetails, type DeliveryChannel, type TaskSession } from './task-session.js';
-import { runUsDailyReport } from './us-report/index.js';
+import { runUsDailyReport, type UsWatchlistStore } from './us-report/index.js';
 
 export interface TaskExecutionContext {
   taskId: string;
@@ -42,6 +42,7 @@ export interface TaskExecutionContext {
   delivery: DeliveryChannel;
   session: TaskSession;
   stocks: StockModule;
+  usWatchlistStore?: UsWatchlistStore;
   stockData: StockDataClient;
   announcementReader: AnnouncementReaderPort;
   runAi: RunAi;
@@ -296,6 +297,7 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           bot: ctx.bot,
           goal: ctx.goal,
           now: ctx.now,
+          reportDir: ctx.config.watchlistReviewDir ?? resolve('reports/watchlist-review'),
           stockStore: ctx.stocks.store,
           stockData: ctx.stockData,
           runAi: ctx.runAi,
@@ -324,6 +326,7 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           now: ctx.now,
           reportDir,
           newsCli,
+          usWatchlistStore: ctx.usWatchlistStore,
           stockData: ctx.stockData,
           runAi: ctx.runAi,
           signal,

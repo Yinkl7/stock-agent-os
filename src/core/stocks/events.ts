@@ -1,6 +1,7 @@
 import type { StockCardEntry, StockListCardEventBadge } from '../../im/card.js';
 import type { Notice } from '../market/types.js';
 import { formatShanghaiDate } from '../utils/date.js';
+import { formatStockMetaText, formatWatchlistGroupLabel } from './meta.js';
 import type { WatchlistStock } from './store.js';
 
 export const STOCK_EVENT_TYPES = [
@@ -306,7 +307,13 @@ export function getActiveStockEvents(
 export function toStockListCardEntries(
   stocks: readonly WatchlistStock[],
   now = Date.now(),
-): Array<StockCardEntry & { tags?: string[]; eventBadges?: StockListCardEventBadge[] }> {
+): Array<StockCardEntry & {
+  groupLabel?: string;
+  costPrice?: number;
+  note?: string;
+  tags?: string[];
+  eventBadges?: StockListCardEventBadge[];
+}> {
   return stocks.map(stock => {
     const active = getActiveStockEvents(stock.events, now, MAX_DISPLAY_EVENTS);
     const eventBadges: StockListCardEventBadge[] = active.map(event => ({
@@ -314,10 +321,14 @@ export function toStockListCardEntries(
       date: event.date.slice(5),
       ...(event.type === 'risk' ? { isRisk: true } : {}),
     }));
+    const groupLabel = formatWatchlistGroupLabel(stock.group);
     const tags = stock.tags?.length ? [...stock.tags] : undefined;
     return {
       code: stock.code,
       name: stock.name,
+      ...(groupLabel ? { groupLabel } : {}),
+      ...(stock.costPrice !== undefined ? { costPrice: stock.costPrice } : {}),
+      ...(stock.note ? { note: stock.note } : {}),
       ...(tags ? { tags } : {}),
       ...(eventBadges.length ? { eventBadges } : {}),
     };
@@ -325,16 +336,17 @@ export function toStockListCardEntries(
 }
 
 export function formatStockStatusText(
-  stock: Pick<WatchlistStock, 'tags' | 'events'>,
+  stock: Pick<WatchlistStock, 'group' | 'costPrice' | 'note' | 'tags' | 'events'>,
   now = Date.now(),
   maxEvents = MAX_DISPLAY_EVENTS,
 ): string {
+  const metaText = formatStockMetaText(stock);
   const active = getActiveStockEvents(stock.events, now, maxEvents);
   const eventText = active
     .map(event => `${event.type === 'risk' ? '⚠️' : ''}${event.label}(${event.date.slice(5)})`)
     .join(' · ');
   const tagText = stock.tags?.length ? stock.tags.map(tag => `#${tag}`).join(' ') : '';
-  return [eventText, tagText].filter(Boolean).join(' ｜ ');
+  return [metaText, eventText, tagText].filter(Boolean).join(' ｜ ');
 }
 
 export function sanitizeStockFilter(raw: unknown): string {
@@ -362,7 +374,22 @@ export function matchesStockFilter(
   if (keyword === '有状态' || keyword === '事件' || keyword === '全部事件' || keyword === '有标签') {
     return active.length > 0 || tags.length > 0;
   }
+  if (keyword === '持仓' || keyword === '核心' || keyword === '核心持仓' || keyword === 'holding') {
+    return stock.group === 'holding';
+  }
+  if (keyword === '观察' || keyword === '观察列表' || keyword === 'watch') {
+    return stock.group === 'watch';
+  }
+  if (keyword === '有成本' || keyword === '成本') {
+    return stock.costPrice !== undefined;
+  }
+  if (keyword === '有备注') {
+    return Boolean(stock.note);
+  }
   if (stock.code.toLowerCase().includes(keyword) || stock.name.toLowerCase().includes(keyword)) {
+    return true;
+  }
+  if (stock.note && stock.note.toLowerCase().includes(keyword)) {
     return true;
   }
   if (tags.some(tag => tag.toLowerCase().includes(keyword))) {
