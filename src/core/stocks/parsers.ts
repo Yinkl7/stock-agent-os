@@ -192,6 +192,17 @@ export function decodeStockFileBuffer(buffer: Buffer): { text: string; encoding:
   }
 }
 
+export const MAX_IMPORT_FILE_LINES = 2_000;
+export const MAX_IMPORT_FILE_TOKENS = 500;
+
+function finalizeTokens(tokens: RawStockToken[]): RawStockToken[] {
+  const deduped = deduplicateTokens(tokens);
+  if (deduped.length > MAX_IMPORT_FILE_TOKENS) {
+    throw new Error(`识别到的股票条目过多（共 ${deduped.length} 条，单次最多支持 ${MAX_IMPORT_FILE_TOKENS} 条），请拆分后分批导入。`);
+  }
+  return deduped;
+}
+
 export function parseStockFileBuffer(buffer: Buffer, fileName?: string): { tokens: RawStockToken[]; encoding: 'utf-8' | 'gb18030' } {
   const ext = fileName ? extname(fileName).toLowerCase() : '';
   if (ext && !SUPPORTED_FILE_EXTENSIONS.has(ext)) {
@@ -199,12 +210,15 @@ export function parseStockFileBuffer(buffer: Buffer, fileName?: string): { token
   }
   const { text, encoding } = decodeStockFileBuffer(buffer);
   const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (lines.length > MAX_IMPORT_FILE_LINES) {
+    throw new Error(`文件内容过多（共 ${lines.length} 行，最多支持 ${MAX_IMPORT_FILE_LINES} 行），请拆分后分批导入。`);
+  }
   if (!lines.length) return { tokens: [], encoding };
 
   if (ext === '.ebk') {
     const tokens: RawStockToken[] = [];
     for (const line of lines) addSegmentTokens(line, tokens, true);
-    return { tokens: deduplicateTokens(tokens), encoding };
+    return { tokens: finalizeTokens(tokens), encoding };
   }
 
   if (ext === '.csv' || ext === '.tsv') {
@@ -227,7 +241,7 @@ export function parseStockFileBuffer(buffer: Buffer, fileName?: string): { token
       }
       addSegmentTokens(row.join(' '), tokens, true);
     }
-    return { tokens: deduplicateTokens(tokens), encoding };
+    return { tokens: finalizeTokens(tokens), encoding };
   }
 
   const tokens: RawStockToken[] = [];
@@ -236,5 +250,5 @@ export function parseStockFileBuffer(buffer: Buffer, fileName?: string): { token
       if (segment.trim()) addSegmentTokens(segment, tokens, true);
     }
   }
-  return { tokens: deduplicateTokens(tokens), encoding };
+  return { tokens: finalizeTokens(tokens), encoding };
 }

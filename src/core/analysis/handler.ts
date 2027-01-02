@@ -2,7 +2,7 @@ import { relative } from 'node:path';
 import type { BotConfig } from '../../app/config.js';
 import { collectNotices } from '../market/notice-slots.js';
 import { stockChoices } from '../market/stock-data.js';
-import type { AkResult, Notice, Stock, StockAnalysisSnapshot, StockDataClient } from '../market/types.js';
+import { hasAnySnapshotData, type AkResult, type Notice, type Stock, type StockAnalysisSnapshot, type StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
 import { recordWatchlistEventsFromNotices } from '../stocks/status-refresh.js';
 import type { StockListStore } from '../stocks/store.js';
@@ -70,19 +70,6 @@ function extractNotices(result: AkResult | undefined): {
     };
   }
   return { notices: [], status: 'empty', transientError: false };
-}
-
-function hasAnySnapshotData(snapshot: StockAnalysisSnapshot): boolean {
-  return [
-    snapshot.profile,
-    snapshot.business,
-    snapshot.valuation,
-    snapshot.financials,
-    snapshot.shareholders,
-    snapshot.holderCounts,
-    snapshot.fundFlows,
-    snapshot.researchReports,
-  ].some(section => section.status === 'ok');
 }
 
 async function queryLatestNoticesWithRetry(

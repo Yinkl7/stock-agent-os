@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import type { BotConfig, Config } from '../app/config.js';
 import { buildAnswerContinuationCard, splitMarkdownAnswer, type CardJson } from '../im/card.js';
 import type { CardAction, CardActionResponse, DownloadedResource, FetchedMessage, ReceiveIdType } from '../im/feishu.js';
@@ -102,7 +102,12 @@ export class Team {
     this.stocks = new StockModule(config.stockListPath ?? resolve('config/stocks/owner.json'), this.stockData);
     this.alertRulesStore = new AlertRulesStore(config.alertRulesPath ?? resolve('config/stocks/alert-rules.json'));
     this.alertStateStore = new AlertStateStore(config.alertStatePath ?? resolve('config/stocks/alert-state.json'));
-    this.usWatchlistStore = new UsWatchlistStore(config.usWatchlistPath ?? resolve('config/us-watchlist.json'));
+    const usWatchlistPath = config.usWatchlistPath ?? resolve('config/stocks/us-watchlist.json');
+    const legacyUsWatchlistPath = basename(usWatchlistPath) === 'us-watchlist.json'
+      && basename(dirname(usWatchlistPath)) === 'stocks'
+      ? resolve(dirname(usWatchlistPath), '../us-watchlist.json')
+      : undefined;
+    this.usWatchlistStore = new UsWatchlistStore(usWatchlistPath, legacyUsWatchlistPath);
     this.scheduleStore = new ScheduleStore(config.schedulePath ?? resolve('config/schedules/owner.json'));
     this.scheduler = new ScheduleRunner(this.scheduleStore, item => this.executeScheduledTask(item));
     this.announcementReader = announcementReader ?? new AnnouncementReader();
@@ -628,152 +633,149 @@ export class Team {
       }
       const isAnalyze = quickAction === 'stock_quick_analyze';
       const requiredBotId = isAnalyze ? 'stock-assistant' : 'news-assistant';
-      const targetBot = this.bots.get(requiredBotId);
-      if (!targetBot) {
-        return { toast: { type: 'warning', content: `${requiredBotId} 机器人未启用，无法发起${isAnalyze ? '深度分析' : '公告查询'}。` } };
-      }
-      const dedupeKey = `${botId}:${action.messageId}:${quickAction}:${code}`;
-      if (this.pendingQuickActions.has(dedupeKey)) {
-        return { toast: { type: 'warning', content: `${code} 正在处理中，请勿重复点击。` } };
-      }
-      const releaseSlot = this.acquireSlot();
-      if (!releaseSlot) {
-        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
-      }
-      this.pendingQuickActions.add(dedupeKey);
-      const delivery: DeliveryChannel = {
-        sendText: text => this.reply(botId, action.messageId, text),
-        ...(this.cards ? {
-          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
-        } : {}),
-      };
-      void this.runTask({
-        bot: targetBot,
-        cardBotId: botId,
+      return this.launchQuickActionTask({
+        botId,
+        action,
+        ownerOpenId,
+        unauthorizedMessage: '只有股票负责人可以使用快捷分析或公告查询。',
+        checkBotBeforeDedupe: true,
+        dedupeKey: `${botId}:${action.messageId}:${quickAction}:${code}`,
+        duplicateMessage: `${code} 正在处理中，请勿重复点击。`,
+        targetBot: this.bots.get(requiredBotId),
+        missingBotMessage: `${requiredBotId} 机器人未启用，无法发起${isAnalyze ? '深度分析' : '公告查询'}。`,
         goal: isAnalyze ? `/分析 ${code}` : `查 ${code} 最近公告`,
-        requesterOpenId: action.operatorOpenId,
-        cardTitle: targetBot.id,
-        scheduled: false,
-        now: Date.now(),
-        delivery,
-        enforceOwnerForListNotice: true,
+        cardTitle: requiredBotId,
         forceKind: isAnalyze ? 'stock_analysis' : 'direct_notice',
-        preAcquiredReleaseSlot: releaseSlot,
-      })
-        .catch(err => this.logReplyFailure(`bot=${botId}`, 'quick_action_task', err))
-        .finally(() => {
-          releaseSlot();
-          this.pendingQuickActions.delete(dedupeKey);
-        });
-      return {
-        toast: {
-          type: 'success',
-          content: isAnalyze ? `已发起 ${code} 深度分析` : `已发起 ${code} 近期公告查询`,
-        },
-      };
+        errorTag: 'quick_action_task',
+        successMessage: isAnalyze ? `已发起 ${code} 深度分析` : `已发起 ${code} 近期公告查询`,
+      });
     }
 
     if (quickAction === 'stock_refresh_status') {
-      if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
-        return { toast: { type: 'error', content: '只有股票负责人可以刷新自选股状态。' } };
-      }
-      const dedupeKey = 'stock_refresh_status';
-      if (this.pendingQuickActions.has(dedupeKey)) {
-        return { toast: { type: 'warning', content: '自选股状态正在刷新中，请勿重复点击。' } };
-      }
-      const targetBot = this.bots.get('news-assistant') ?? this.bots.get(botId);
-      if (!targetBot) {
-        return { toast: { type: 'warning', content: '当前未找到可用的执行机器人。' } };
-      }
-      const releaseSlot = this.acquireSlot();
-      if (!releaseSlot) {
-        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
-      }
-      this.pendingQuickActions.add(dedupeKey);
-      const delivery: DeliveryChannel = {
-        sendText: text => this.reply(botId, action.messageId, text),
-        ...(this.cards ? {
-          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
-        } : {}),
-      };
-      void this.runTask({
-        bot: targetBot,
-        cardBotId: botId,
+      return this.launchQuickActionTask({
+        botId,
+        action,
+        ownerOpenId,
+        unauthorizedMessage: '只有股票负责人可以刷新自选股状态。',
+        dedupeKey: 'stock_refresh_status',
+        duplicateMessage: '自选股状态正在刷新中，请勿重复点击。',
+        targetBot: this.bots.get('news-assistant') ?? this.bots.get(botId),
+        missingBotMessage: '当前未找到可用的执行机器人。',
         goal: '/股票刷新状态',
-        requesterOpenId: action.operatorOpenId,
         cardTitle: '自选股状态刷新',
-        scheduled: false,
-        now: Date.now(),
-        delivery,
-        enforceOwnerForListNotice: true,
         forceKind: 'stock_status_refresh',
-        preAcquiredReleaseSlot: releaseSlot,
+        errorTag: 'stock_refresh_status_task',
+        successMessage: '已开始刷新自选股近期状态',
         skipRefreshLockCheck: true,
-      })
-        .catch(err => this.logReplyFailure(`bot=${botId}`, 'stock_refresh_status_task', err))
-        .finally(() => {
-          releaseSlot();
-          this.pendingQuickActions.delete(dedupeKey);
-        });
-      return {
-        toast: { type: 'success', content: '已开始刷新自选股近期状态' },
-      };
+      });
     }
 
     if (quickAction === 'alert_scan_now') {
-      if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
-        return { toast: { type: 'error', content: '只有股票负责人可以触发异动预警检测。' } };
-      }
-      const dedupeKey = 'watchlist_alert_scan';
-      if (this.pendingQuickActions.has(dedupeKey)) {
-        return { toast: { type: 'warning', content: '自选股异动检测正在进行中，请勿重复点击。' } };
-      }
-      const targetBot = this.bots.get('news-assistant') ?? this.bots.get(botId);
-      if (!targetBot) {
-        return { toast: { type: 'warning', content: '当前未找到可用的执行机器人。' } };
-      }
-      const releaseSlot = this.acquireSlot();
-      if (!releaseSlot) {
-        return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
-      }
-      this.pendingQuickActions.add(dedupeKey);
-      const delivery: DeliveryChannel = {
-        sendText: text => this.reply(botId, action.messageId, text),
-        ...(this.cards ? {
-          sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
-          updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
-        } : {}),
-      };
-      void this.runTask({
-        bot: targetBot,
-        cardBotId: botId,
+      return this.launchQuickActionTask({
+        botId,
+        action,
+        ownerOpenId,
+        unauthorizedMessage: '只有股票负责人可以触发异动预警检测。',
+        dedupeKey: 'watchlist_alert_scan',
+        duplicateMessage: '自选股异动检测正在进行中，请勿重复点击。',
+        targetBot: this.bots.get('news-assistant') ?? this.bots.get(botId),
+        missingBotMessage: '当前未找到可用的执行机器人。',
         goal: '/预警检测',
-        requesterOpenId: action.operatorOpenId,
         cardTitle: '自选股异动检测',
-        scheduled: false,
-        now: Date.now(),
-        delivery,
-        enforceOwnerForListNotice: true,
         forceKind: 'watchlist_alert',
-        preAcquiredReleaseSlot: releaseSlot,
+        errorTag: 'alert_scan_now_task',
+        successMessage: '已发起自选股异动检测',
         skipAlertLockCheck: true,
-      })
-        .catch(err => this.logReplyFailure(`bot=${botId}`, 'alert_scan_now_task', err))
-        .finally(() => {
-          releaseSlot();
-          this.pendingQuickActions.delete(dedupeKey);
-        });
-      return {
-        toast: { type: 'success', content: '已发起自选股异动检测' },
-      };
+      });
     }
 
     return this.sessions.handleCancelAction(botId, action);
+  }
+
+  private launchQuickActionTask(params: {
+    botId: string;
+    action: CardAction;
+    ownerOpenId: string | undefined;
+    unauthorizedMessage: string;
+    checkBotBeforeDedupe?: boolean;
+    dedupeKey: string;
+    duplicateMessage: string;
+    targetBot: BotConfig | undefined;
+    missingBotMessage: string;
+    goal: string;
+    cardTitle: string;
+    forceKind: 'stock_analysis' | 'direct_notice' | 'stock_status_refresh' | 'watchlist_alert';
+    errorTag: string;
+    successMessage: string;
+    skipRefreshLockCheck?: boolean;
+    skipAlertLockCheck?: boolean;
+  }): CardActionResponse {
+    const {
+      botId,
+      action,
+      ownerOpenId,
+      unauthorizedMessage,
+      checkBotBeforeDedupe = false,
+      dedupeKey,
+      duplicateMessage,
+      targetBot,
+      missingBotMessage,
+      goal,
+      cardTitle,
+      forceKind,
+      errorTag,
+      successMessage,
+      skipRefreshLockCheck,
+      skipAlertLockCheck,
+    } = params;
+    if (!ownerOpenId || action.operatorOpenId !== ownerOpenId) {
+      return { toast: { type: 'error', content: unauthorizedMessage } };
+    }
+    if (checkBotBeforeDedupe && !targetBot) {
+      return { toast: { type: 'warning', content: missingBotMessage } };
+    }
+    if (this.pendingQuickActions.has(dedupeKey)) {
+      return { toast: { type: 'warning', content: duplicateMessage } };
+    }
+    if (!targetBot) {
+      return { toast: { type: 'warning', content: missingBotMessage } };
+    }
+    const releaseSlot = this.acquireSlot();
+    if (!releaseSlot) {
+      return { toast: { type: 'warning', content: `当前已有 ${this.maxConcurrentTasks} 个任务正在执行，请稍后再试。` } };
+    }
+    this.pendingQuickActions.add(dedupeKey);
+    const delivery: DeliveryChannel = {
+      sendText: text => this.reply(botId, action.messageId, text),
+      ...(this.cards ? {
+        sendCard: card => this.cards!.replyCard(botId, action.messageId, card),
+        sendContinuationCard: card => this.cards!.replyCard(botId, action.messageId, card),
+        updateCard: (cardMessageId, card) => this.cards!.updateCard(botId, cardMessageId, card),
+      } : {}),
+    };
+    void this.runTask({
+      bot: targetBot,
+      cardBotId: botId,
+      goal,
+      requesterOpenId: action.operatorOpenId,
+      cardTitle,
+      scheduled: false,
+      now: Date.now(),
+      delivery,
+      enforceOwnerForListNotice: true,
+      forceKind,
+      preAcquiredReleaseSlot: releaseSlot,
+      ...(skipRefreshLockCheck ? { skipRefreshLockCheck } : {}),
+      ...(skipAlertLockCheck ? { skipAlertLockCheck } : {}),
+    })
+      .catch(err => this.logReplyFailure(`bot=${botId}`, errorTag, err))
+      .finally(() => {
+        releaseSlot();
+        this.pendingQuickActions.delete(dedupeKey);
+      });
+    return {
+      toast: { type: 'success', content: successMessage },
+    };
   }
 
   private get maxConcurrentTasks(): number {

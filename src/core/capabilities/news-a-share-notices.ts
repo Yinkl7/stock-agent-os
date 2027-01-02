@@ -164,7 +164,11 @@ export async function runAShareNoticesCapability(
       };
     }
   }
-  await recordWatchlistEventsFromNotices(input.stockStore, observedNotices, input.now);
+  const canWriteWatchlist = !input.enforceOwner
+    || Boolean(input.botOwnerOpenId && input.requesterOpenId === input.botOwnerOpenId);
+  if (canWriteWatchlist) {
+    await recordWatchlistEventsFromNotices(input.stockStore, observedNotices, input.now);
+  }
 
   const summarized = collected.items
     .filter(item => item.status === 'summarized' && item.article && item.summary)

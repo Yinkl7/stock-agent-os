@@ -27,7 +27,14 @@ export async function szseArticle(candidate: Notice, code: string, request: type
   const name = match.secName[index];
   if (!name) return;
   const attachment = new URL(match.attachPath, 'https://disc.static.szse.cn/');
-  if (attachment.hostname !== 'disc.static.szse.cn' || !attachment.pathname.startsWith('/disc/')) {
+  if (
+    attachment.protocol !== 'https:'
+    || attachment.port
+    || attachment.username
+    || attachment.password
+    || attachment.hostname !== 'disc.static.szse.cn'
+    || !attachment.pathname.startsWith('/disc/')
+  ) {
     throw new AnnouncementReadError('official_source_unavailable');
   }
   const file = await request(attachment, { headers: { referer: endpoint.href } });
@@ -45,7 +52,23 @@ export async function sseArticle(candidate: Notice, code: string, request: typeo
   }).toString();
   const response = await request(endpoint, { headers: { referer: 'https://www.sse.com.cn/' } });
   const raw = await responseText(response, maxMetadataBytes);
-  const json = raw.trim().startsWith('{') ? JSON.parse(raw) : JSON.parse(raw.slice(raw.indexOf('(') + 1, raw.lastIndexOf(')')));
+  const trimmed = raw.trim();
+  let json: unknown;
+  try {
+    if (trimmed.startsWith('{')) {
+      json = JSON.parse(trimmed);
+    } else {
+      const open = trimmed.indexOf('(');
+      const close = trimmed.lastIndexOf(')');
+      if (open < 0 || close <= open) {
+        throw new AnnouncementReadError('official_source_unavailable');
+      }
+      json = JSON.parse(trimmed.slice(open + 1, close));
+    }
+  } catch (error) {
+    if (error instanceof AnnouncementReadError) throw error;
+    throw new AnnouncementReadError('official_source_unavailable');
+  }
   const parsed = z.object({ result: z.array(z.object({ TITLE: text, SECURITY_CODE: z.string(), URL: text }).passthrough()).optional() }).passthrough().safeParse(json);
   if (!parsed.success) throw new AnnouncementReadError('official_source_unavailable');
   const matches = (parsed.data.result ?? []).filter(item => item.SECURITY_CODE === code
@@ -54,7 +77,14 @@ export async function sseArticle(candidate: Notice, code: string, request: typeo
     try {
       const url = new URL(item.URL, 'https://static.sse.com.cn');
       const match = /^\/disclosure\/listedinfo\/announcement\/c\/new\/(\d{4}-\d{2}-\d{2})\//.exec(url.pathname);
-      return url.hostname === 'static.sse.com.cn' && match?.[1] === candidate.公告日期 ? [{ item, url }] : [];
+      return url.protocol === 'https:'
+        && !url.port
+        && !url.username
+        && !url.password
+        && url.hostname === 'static.sse.com.cn'
+        && match?.[1] === candidate.公告日期
+        ? [{ item, url }]
+        : [];
     } catch { return []; }
   });
   if (dated.length !== 1) return;

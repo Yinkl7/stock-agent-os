@@ -1,6 +1,7 @@
 import { buildReportDetailCard, buildReportListCard, splitMarkdownAnswer, type CardJson } from '../../im/card.js';
 import type { CardAction, CardActionResponse } from '../../im/feishu.js';
 import type { IncomingMessage } from '../../im/messages.js';
+import { parsePositivePage } from '../utils/pagination.js';
 import { checkOwner } from '../stocks/shared.js';
 import type { StockListStore } from '../stocks/store.js';
 import {
@@ -97,12 +98,6 @@ function sanitizeCardDate(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const clean = raw.trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : undefined;
-}
-
-function parsePositivePage(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(1, Math.trunc(raw));
-  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Math.max(1, Number.parseInt(raw.trim(), 10));
-  return 1;
 }
 
 function sanitizeCardQuery(raw: unknown): string | undefined {

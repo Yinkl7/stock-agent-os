@@ -1,5 +1,10 @@
 import { relative } from 'node:path';
 import type { BotConfig } from '../../app/config.js';
+import {
+  evaluateAShareTradingDay,
+  isShanghaiWeekend,
+  shanghaiWeekdayLabel,
+} from '../market/aktools-calendar.js';
 import type { AkResult, DailyStockFlow, Stock, StockDataClient } from '../market/types.js';
 import type { RunAi } from '../protocol.js';
 import type { StockListStore } from '../stocks/store.js';
@@ -118,6 +123,22 @@ export function buildReviewPrompt(bot: Pick<BotConfig, 'id' | 'role'>, summary: 
 
 const BENCHMARK_SYMBOLS = ['sh000001', 'sz399001', 'sz399006', 'sh000300'] as const;
 
+function formatMarketClosedNotice(
+  date: string,
+  options?: { previousTradingDay?: string; nextTradingDay?: string; reasonHint?: string },
+): string {
+  const weekday = shanghaiWeekdayLabel(date);
+  const dayLabel = weekday ? `${date}，${weekday}` : date;
+  const headline = options?.reasonHint
+    ? `今日（${dayLabel}）${options.reasonHint}，无需生成今日复盘。`
+    : `今日（${dayLabel}）A 股休市未开盘，无需生成今日复盘。`;
+  const lines = [headline];
+  if (options?.previousTradingDay) lines.push(`- 最近交易日：${options.previousTradingDay}`);
+  if (options?.nextTradingDay) lines.push(`- 下一交易日：${options.nextTradingDay}`);
+  lines.push('- 如需回顾近期复盘，可发送 `/报告 复盘`');
+  return lines.join('\n');
+}
+
 function parseBenchmarkResults(results: AkResult[]): BenchmarkIndexQuote[] {
   const out: BenchmarkIndexQuote[] = [];
   for (const res of results) {
@@ -151,6 +172,8 @@ export async function runWatchlistReview(params: {
   commentaryText?: string;
   candidates?: Stock[];
   emptyWatchlist?: boolean;
+  marketClosed?: boolean;
+  summary?: string;
   archiveRelPath?: string;
 }> {
   const { bot, goal, now, reportDir, stockStore, stockData, runAi, signal, onProgress } = params;
@@ -170,6 +193,45 @@ export async function runWatchlistReview(params: {
 
   const today = formatShanghaiDate(now);
   const fromDate = formatShanghaiDate(now - 45 * 86_400_000);
+
+  let calendarFallback = false;
+  let fallbackPrevDay: string | undefined;
+  if (typeof stockData.getAShareTradingCalendar === 'function') {
+    onProgress?.('正在确认今日 A 股交易日状态…');
+    try {
+      const calendar = await stockData.getAShareTradingCalendar(signal);
+      const dayStatus = evaluateAShareTradingDay(calendar, today);
+      if (dayStatus.isTradingDay === false) {
+        return {
+          status: 'success',
+          marketClosed: true,
+          summary: `今日 A 股休市（${today}），未生成复盘`,
+          answer: formatMarketClosedNotice(today, {
+            previousTradingDay: dayStatus.previousTradingDay,
+            nextTradingDay: dayStatus.nextTradingDay,
+          }),
+        };
+      }
+      if (dayStatus.isTradingDay === undefined) {
+        calendarFallback = true;
+        fallbackPrevDay = dayStatus.previousTradingDay;
+      }
+    } catch (error) {
+      if (signal.aborted || error === signal.reason) throw error;
+      console.warn(`[盘后复盘] 交易日历获取失败，降级使用周末与大盘日期校验：${error instanceof Error ? error.name : 'unknown'}`);
+      calendarFallback = true;
+    }
+
+    if (calendarFallback && isShanghaiWeekend(today)) {
+      return {
+        status: 'success',
+        marketClosed: true,
+        summary: `今日 A 股休市（${today}），未生成复盘`,
+        answer: formatMarketClosedNotice(today, { previousTradingDay: fallbackPrevDay }),
+      };
+    }
+  }
+  signal.throwIfAborted();
 
   let flowMap = new Map<string, DailyStockFlow>();
   let thsAvailable = false;
@@ -218,6 +280,28 @@ export async function runWatchlistReview(params: {
   const benchmarks = parseBenchmarkResults(benchmarkResults);
   const barsByCode = new Map(quoteResults.map(result => [result.code ?? result.target, extractQuoteBars(result)]));
   const quoteAvailable = [...barsByCode.values()].some(bars => bars.length > 0);
+
+  if (calendarFallback) {
+    const allBarDates = [...barsByCode.values()].flatMap(bars => bars.map(bar => bar.date));
+    const hasTodayBar = allBarDates.includes(today);
+    const allBenchmarksStale = benchmarks.length > 0 && benchmarks.every(item => Boolean(item.date && item.date < today));
+    if (!hasTodayBar && (quoteAvailable || allBenchmarksStale)) {
+      const latestObservedDate = [
+        ...allBarDates.filter(d => d < today),
+        ...benchmarks.map(item => item.date).filter((d): d is string => Boolean(d && d < today)),
+      ].sort().at(-1);
+      return {
+        status: 'success',
+        marketClosed: true,
+        summary: `今日 A 股未开盘（${today}），未生成复盘`,
+        answer: formatMarketClosedNotice(today, {
+          previousTradingDay: latestObservedDate ?? fallbackPrevDay,
+          reasonHint: '暂未检测到 A 股开盘行情（休市或尚未开盘）',
+        }),
+      };
+    }
+  }
+
   const reviews = stocks.map(stock => buildStockReview(stock, flowMap.get(stock.code), barsByCode.get(stock.code) ?? [], today, now));
   const summary = summarizeWatchlistReview(reviews, today, thsAvailable, quoteAvailable, benchmarks);
 

@@ -1,5 +1,6 @@
 import { selectNotices } from '../announcements/candidates.js';
 import { resolveASharePriceLimit } from '../market/a-share-rules.js';
+import { evaluateAShareTradingDay } from '../market/aktools-calendar.js';
 import type { AShareSpotQuote, Notice, Stock, StockDataClient } from '../market/types.js';
 import { extractQuoteBars, formatSignedPct, formatYuan } from '../review/metrics.js';
 import { classifyNoticeEvents, recordWatchlistEventsFromNotices } from '../stocks/index.js';
@@ -7,6 +8,7 @@ import type { StockListStore, WatchlistStock } from '../stocks/store.js';
 import { runWithConcurrency } from '../utils/concurrency.js';
 import { formatShanghaiDate } from '../utils/date.js';
 import {
+  countTriggeredRecords,
   resolveEffectiveMoveThresholds,
   type AlertRulesStore,
   type AlertStateStore,
@@ -407,46 +409,60 @@ export async function runWatchlistAlertScan(params: {
       totalWatchlist: watchlist.length,
       source: 'none',
       noticeChecked: false,
-      todayTriggeredCount: prevState.date === today ? Object.keys(prevState.triggeredKeys).length : 0,
+      todayTriggeredCount: prevState.date === today ? countTriggeredRecords(prevState.triggeredKeys) : 0,
       summary: watchlist.length ? '持仓分组为空' : '股票清单为空',
       fallbackText: emptyText,
       candidates: [],
     };
   }
 
-  onProgress?.(`正在拉取全市场实时行情（检查 ${scoped.length} 只自选股）…`);
+  let calendarClosed = false;
+  if (scheduled && typeof stockData.getAShareTradingCalendar === 'function') {
+    try {
+      const calendar = await stockData.getAShareTradingCalendar(signal);
+      if (evaluateAShareTradingDay(calendar, today).isTradingDay === false) {
+        calendarClosed = true;
+      }
+    } catch (error) {
+      if (signal.aborted || error === signal.reason) throw error;
+    }
+  }
+
   let source: AlertScanResult['source'] = 'none';
   const spotMap = new Map<string, AShareSpotQuote>();
   let spotError = false;
 
-  if (typeof stockData.listAShareSpots === 'function') {
-    try {
-      const allSpots = await stockData.listAShareSpots(signal);
-      for (const spot of allSpots) {
-        spotMap.set(spot.code, spot);
+  if (!calendarClosed) {
+    onProgress?.(`正在拉取全市场实时行情（检查 ${scoped.length} 只自选股）…`);
+    if (typeof stockData.listAShareSpots === 'function') {
+      try {
+        const allSpots = await stockData.listAShareSpots(signal);
+        for (const spot of allSpots) {
+          spotMap.set(spot.code, spot);
+        }
+        source = 'tencent_spot';
+      } catch (error) {
+        if (signal.aborted || error === signal.reason) throw error;
+        spotError = true;
       }
-      source = 'tencent_spot';
-    } catch (error) {
-      if (signal.aborted || error === signal.reason) throw error;
+    } else {
       spotError = true;
     }
-  } else {
-    spotError = true;
-  }
 
-  if (source === 'none') {
-    try {
-      const fallbackMap = await fetchFallbackSpotMap(scoped, stockData, today, now, signal);
-      for (const [code, spot] of fallbackMap) {
-        spotMap.set(code, spot);
+    if (source === 'none') {
+      try {
+        const fallbackMap = await fetchFallbackSpotMap(scoped, stockData, today, now, signal);
+        for (const [code, spot] of fallbackMap) {
+          spotMap.set(code, spot);
+        }
+        if (fallbackMap.size > 0) {
+          source = 'quote_fallback';
+          spotError = false;
+        }
+      } catch (error) {
+        if (signal.aborted || error === signal.reason) throw error;
+        spotError = true;
       }
-      if (fallbackMap.size > 0) {
-        source = 'quote_fallback';
-        spotError = false;
-      }
-    } catch (error) {
-      if (signal.aborted || error === signal.reason) throw error;
-      spotError = true;
     }
   }
   signal.throwIfAborted();
@@ -461,7 +477,7 @@ export async function runWatchlistAlertScan(params: {
   }
 
   const prevSpotDate = prevState.lastSpotDate ?? prevState.date;
-  const holidayUnchanged = Boolean(
+  const holidayUnchanged = calendarClosed || Boolean(
     scheduled
     && source === 'tencent_spot'
     && prevSpotDate !== ''
@@ -530,7 +546,7 @@ export async function runWatchlistAlertScan(params: {
       totalWatchlist: scoped.length,
       source: 'none',
       noticeChecked: shouldCheckNotices,
-      todayTriggeredCount: prevState.date === today ? Object.keys(prevState.triggeredKeys).length : 0,
+      todayTriggeredCount: prevState.date === today ? countTriggeredRecords(prevState.triggeredKeys) : 0,
       summary: '行情与公告数据源均不可用',
       fallbackText: '异动检测失败：未能连接 AKTools 获取行情或公告数据，请检查服务是否已启动。',
       candidates: [],

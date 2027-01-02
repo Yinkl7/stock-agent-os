@@ -4,10 +4,14 @@ export const maxMetadataBytes = 2_000_000;
 export const maxPdfBytes = 15_000_000;
 
 function officialUrl(url: URL): boolean {
-  return url.protocol === 'https:' && [
-    'www.cninfo.com.cn', 'static.cninfo.com.cn', 'www.szse.cn', 'disc.static.szse.cn',
-    'query.sse.com.cn', 'static.sse.com.cn',
-  ].includes(url.hostname);
+  return url.protocol === 'https:'
+    && !url.port
+    && !url.username
+    && !url.password
+    && [
+      'www.cninfo.com.cn', 'static.cninfo.com.cn', 'www.szse.cn', 'disc.static.szse.cn',
+      'query.sse.com.cn', 'static.sse.com.cn',
+    ].includes(url.hostname);
 }
 
 export async function get(url: URL, init?: RequestInit): Promise<Response> {
@@ -42,7 +46,10 @@ export async function responseBytes(response: Response, maxBytes: number): Promi
     throw new AnnouncementReadError('official_source_unavailable');
   }
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new AnnouncementReadError('body_unavailable');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new AnnouncementReadError('body_unavailable');
+  }
   if (!response.body) throw new AnnouncementReadError('body_unavailable');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

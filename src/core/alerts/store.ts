@@ -260,6 +260,10 @@ function dedupeTriggeredRecords(records: Record<string, AlertTriggeredRecord>): 
   return list.sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt));
 }
 
+export function countTriggeredRecords(records: Record<string, AlertTriggeredRecord>): number {
+  return dedupeTriggeredRecords(records).length;
+}
+
 export class AlertStateStore {
   private readonly store: JsonStore<AlertStateData>;
 

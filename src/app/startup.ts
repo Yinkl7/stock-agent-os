@@ -65,7 +65,12 @@ export async function startTeam(config: Config, connect: Connect, runAi: RunAi, 
       await prepareWorkspace(bot.workspace);
       const connection = await connect(bot.appId, bot.appSecret, async message => {
         if (accepting) await team.handle(bot.id, message);
-      }, async action => team.handleCardAction(bot.id, action));
+      }, async action => {
+        if (!accepting) {
+          return { toast: { type: 'warning', content: '服务正在启动或关闭，请稍后再试。' } };
+        }
+        return team.handleCardAction(bot.id, action);
+      });
       bots.set(bot.id, connection);
       connectedMeta.set(bot.id, { name: connection.identity.name, connectedAt: Date.now() });
       console.info(`[飞书] bot=${bot.id} 名称=${connection.identity.name} 已连接`);

@@ -183,6 +183,19 @@ export interface StockAnalysisSnapshot {
   researchReports: StockSectionState<ResearchReportItem[]>;
 }
 
+export function hasAnySnapshotData(snapshot: StockAnalysisSnapshot): boolean {
+  return [
+    snapshot.profile,
+    snapshot.business,
+    snapshot.valuation,
+    snapshot.financials,
+    snapshot.shareholders,
+    snapshot.holderCounts,
+    snapshot.fundFlows,
+    snapshot.researchReports,
+  ].some(section => section.status === 'ok');
+}
+
 export class AkError extends Error {
   constructor(
     readonly reason: 'http' | 'timeout' | 'network' | 'invalid_json' | 'contract' | 'missing_fields',
@@ -242,11 +255,19 @@ export interface AkToolsHealthSnapshot {
   activeCooldowns: Array<{ group: string; remainingSec: number }>;
 }
 
+export interface AShareTradingCalendar {
+  readonly dates: ReadonlySet<string>;
+  readonly sortedDates: readonly string[];
+  readonly minDate: string;
+  readonly maxDate: string;
+}
+
 export interface StockDataClient {
   query(query: AkQuery, signal?: AbortSignal): Promise<AkResult[]>;
   listStocks?(signal?: AbortSignal): Promise<Stock[]>;
   listDailyFlows?(signal?: AbortSignal): Promise<DailyStockFlow[]>;
   listAShareSpots?(signal?: AbortSignal): Promise<AShareSpotQuote[]>;
+  getAShareTradingCalendar?(signal?: AbortSignal): Promise<AShareTradingCalendar>;
   fetchUsMarketSnapshot?(
     symbols: readonly string[],
     signal?: AbortSignal,

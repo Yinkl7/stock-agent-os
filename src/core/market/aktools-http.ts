@@ -15,6 +15,7 @@ const endpoints = z.enum([
   'stock_zygc_em', 'stock_zyjs_ths', 'stock_main_stock_holder', 'stock_gdfx_top_10_em',
   'stock_value_em', 'stock_fhps_detail_em', 'stock_zh_a_gdhs_detail_em', 'stock_research_report_em',
   'stock_zh_index_spot_sina', 'stock_zh_index_daily_tx', 'stock_zh_index_daily_em',
+  'calendar_trade_date_hist_sina', 'tool_trade_date_hist_sina',
   'index_us_daily_sina', 'index_us_sox_em', 'stock_us_hist_sina',
 ]);
 type Endpoint = z.infer<typeof endpoints>;

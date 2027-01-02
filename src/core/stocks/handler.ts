@@ -2,7 +2,7 @@ import { buildStockListCard, type CardJson } from '../../im/card.js';
 import type { IncomingMessage } from '../../im/messages.js';
 import type { Stock } from '../market/types.js';
 import { toDisambiguateCard } from './card-actions.js';
-import { normalizeStockName, StockDirectory } from './directory.js';
+import { normalizeStockName, type StockDirectory } from './directory.js';
 import type { StockImportDraftStore } from './draft-store.js';
 import {
   formatStockStatusText,
@@ -19,8 +19,8 @@ import {
   parseStockNoteCommandArgs,
 } from './meta.js';
 import { normalizeAShareCode, parseBatchStockInput, type NaturalStockIntent } from './parsers.js';
-import { checkOwner, formatStockTags } from './shared.js';
-import type { StockListStore, WatchlistStock } from './store.js';
+import { checkOwner, findUniqueWatchlistStock, formatStockTags } from './shared.js';
+import type { StockListStore } from './store.js';
 
 export const STOCK_HELP = [
   '个人股票清单支持以下管理方式（可发送给 CEO 助理或资讯助手，仅限 A 股，需配置为 OWNER_OPEN_ID）：',
@@ -74,28 +74,6 @@ async function respondStockList(
     return statusText ? `- ${stock.code} ${stock.name}｜${statusText}` : `- ${stock.code} ${stock.name}`;
   });
   await respond(`${header}\n${lines.join('\n')}`);
-}
-
-async function findUniqueWatchlistStock(
-  rawTarget: string,
-  stocks: StockListStore,
-  respond: (text: string) => Promise<void>,
-): Promise<WatchlistStock | undefined> {
-  const current = await stocks.list();
-  const target = rawTarget.trim();
-  const normalizedCode = normalizeAShareCode(target) ?? target;
-  const key = normalizeStockName(target);
-  const exact = current.filter(item => item.code === normalizedCode || normalizeStockName(item.name) === key);
-  const matches = exact.length ? exact : current.filter(item => normalizeStockName(item.name).includes(key));
-  if (!matches.length) {
-    await respond(`清单中未找到「${rawTarget}」，请先用 \`/股票添加\` 加入清单后再试。`);
-    return undefined;
-  }
-  if (matches.length > 1) {
-    await respond(`${rawTarget} 在清单中匹配到多只股票，请指定代码：${formatStockTags(matches)}`);
-    return undefined;
-  }
-  return matches[0]!;
 }
 
 async function executeStockTags(params: {

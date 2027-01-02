@@ -93,7 +93,7 @@ export function parseConfig(input: unknown, env: NodeJS.ProcessEnv, baseDirector
     stockAnalysisDir: resolve(baseDirectory, 'reports/stock-analysis'),
     stockCompareDir: resolve(baseDirectory, 'reports/stock-compare'),
     watchlistReviewDir: resolve(baseDirectory, 'reports/watchlist-review'),
-    usWatchlistPath: resolve(baseDirectory, 'config/us-watchlist.json'),
+    usWatchlistPath: resolve(baseDirectory, 'config/stocks/us-watchlist.json'),
     alertRulesPath: resolve(baseDirectory, 'config/stocks/alert-rules.json'),
     alertStatePath: resolve(baseDirectory, 'config/stocks/alert-state.json'),
   };

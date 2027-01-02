@@ -1,3 +1,4 @@
+import { access } from 'node:fs/promises';
 import { z } from 'zod';
 import { JsonStore } from '../storage/json-store.js';
 import {
@@ -70,37 +71,84 @@ export function resolveEffectiveUsTechGroups(config?: UsWatchlistConfig): UsTech
   return groups;
 }
 
-export class UsWatchlistStore {
-  private readonly store: JsonStore<UsWatchlistConfig>;
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-  constructor(filePath: string) {
-    this.store = new JsonStore<UsWatchlistConfig>({
-      filePath,
-      createIfMissing: false,
-      emptyValue: { customStocks: [], excludedSymbols: [] },
-      invalidFormatMessage: '美股自选池配置文件格式无效',
-      parse(raw) {
-        const parsed = usWatchlistSchema.parse(raw);
-        const seen = new Set<string>();
-        const customStocks: CustomUsStockEntry[] = [];
-        for (const item of parsed.customStocks) {
-          if (seen.has(item.symbol) || RESERVED_SYMBOLS.has(item.symbol)) continue;
-          seen.add(item.symbol);
-          customStocks.push(item);
-        }
-        const excludedSymbols = [...new Set(
-          parsed.excludedSymbols.filter(sym => DEFAULT_US_TECH_STOCK_MAP.has(sym) && !seen.has(sym)),
-        )];
-        return { customStocks, excludedSymbols };
-      },
-    });
+function parseUsWatchlistConfig(raw: unknown): UsWatchlistConfig {
+  const parsed = usWatchlistSchema.parse(raw);
+  const seen = new Set<string>();
+  const customStocks: CustomUsStockEntry[] = [];
+  for (const item of parsed.customStocks) {
+    if (seen.has(item.symbol) || RESERVED_SYMBOLS.has(item.symbol)) continue;
+    seen.add(item.symbol);
+    customStocks.push(item);
+  }
+  const excludedSymbols = [...new Set(
+    parsed.excludedSymbols.filter(sym => DEFAULT_US_TECH_STOCK_MAP.has(sym) && !seen.has(sym)),
+  )];
+  return { customStocks, excludedSymbols };
+}
+
+function createUsWatchlistJsonStore(filePath: string): JsonStore<UsWatchlistConfig> {
+  return new JsonStore<UsWatchlistConfig>({
+    filePath,
+    createIfMissing: false,
+    emptyValue: { customStocks: [], excludedSymbols: [] },
+    invalidFormatMessage: '美股自选池配置文件格式无效',
+    parse: parseUsWatchlistConfig,
+  });
+}
+
+export class UsWatchlistStore {
+  private readonly filePath: string;
+  private readonly store: JsonStore<UsWatchlistConfig>;
+  private readonly legacyFilePath?: string;
+  private readonly legacyStore?: JsonStore<UsWatchlistConfig>;
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(filePath: string, legacyFilePath?: string) {
+    this.filePath = filePath;
+    this.store = createUsWatchlistJsonStore(filePath);
+    if (legacyFilePath && legacyFilePath !== filePath) {
+      this.legacyFilePath = legacyFilePath;
+      this.legacyStore = createUsWatchlistJsonStore(legacyFilePath);
+    }
+  }
+
+  private serialized<R>(operation: () => Promise<R>): Promise<R> {
+    const result = this.queue.then(operation, operation);
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async hasUnmigratedLegacy(): Promise<boolean> {
+    if (!this.legacyStore || !this.legacyFilePath) return false;
+    return !(await fileExists(this.filePath)) && (await fileExists(this.legacyFilePath));
+  }
+
+  private async migrateLegacyBeforeWrite(): Promise<void> {
+    if (!(await this.hasUnmigratedLegacy())) return;
+    const legacy = await this.legacyStore!.read();
+    if (!legacy.customStocks.length && !legacy.excludedSymbols.length) return;
+    await this.store.update(() => ({ next: legacy, result: undefined }));
   }
 
   load(): Promise<UsWatchlistConfig> {
-    return this.store.read();
+    return this.serialized(async () => {
+      if (await this.hasUnmigratedLegacy()) {
+        return this.legacyStore!.read();
+      }
+      return this.store.read();
+    });
   }
 
-  async addMany(entries: ReadonlyArray<{ symbol: string; name?: string }>): Promise<{
+  addMany(entries: ReadonlyArray<{ symbol: string; name?: string }>): Promise<{
     added: CustomUsStockEntry[];
     restored: string[];
     existing: string[];
@@ -109,7 +157,9 @@ export class UsWatchlistStore {
     limitExceeded: boolean;
     config: UsWatchlistConfig;
   }> {
-    return this.store.update(current => {
+    return this.serialized(async () => {
+      await this.migrateLegacyBeforeWrite();
+      return this.store.update(current => {
       const excluded = new Set(current.excludedSymbols);
       const customMap = new Map(current.customStocks.map(item => [item.symbol, item]));
       const added: CustomUsStockEntry[] = [];
@@ -169,15 +219,18 @@ export class UsWatchlistStore {
         result: { added, restored, existing, invalid, reserved, limitExceeded, config: next },
       };
     });
+    });
   }
 
-  async removeMany(symbols: readonly string[]): Promise<{
+  removeMany(symbols: readonly string[]): Promise<{
     removedCustom: string[];
     excludedDefaults: string[];
     missing: string[];
     config: UsWatchlistConfig;
   }> {
-    return this.store.update(current => {
+    return this.serialized(async () => {
+      await this.migrateLegacyBeforeWrite();
+      return this.store.update(current => {
       const customMap = new Map(current.customStocks.map(item => [item.symbol, item]));
       const excluded = new Set(current.excludedSymbols);
       const removedCustom: string[] = [];
@@ -217,10 +270,13 @@ export class UsWatchlistStore {
         result: { removedCustom, excludedDefaults, missing, config: next },
       };
     });
+    });
   }
 
-  async reset(): Promise<UsWatchlistConfig> {
-    const empty: UsWatchlistConfig = { customStocks: [], excludedSymbols: [] };
-    return this.store.update(() => ({ next: empty, result: empty }));
+  reset(): Promise<UsWatchlistConfig> {
+    return this.serialized(() => {
+      const empty: UsWatchlistConfig = { customStocks: [], excludedSymbols: [] };
+      return this.store.update(() => ({ next: empty, result: empty }));
+    });
   }
 }

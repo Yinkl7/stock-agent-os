@@ -11,10 +11,8 @@ import {
   nextRunAt,
   parseScheduleExpression,
 } from '../schedule/time.js';
-import { normalizeStockName } from '../stocks/directory.js';
-import { normalizeAShareCode } from '../stocks/parsers.js';
-import { checkOwner, formatStockTags } from '../stocks/shared.js';
-import type { StockListStore, WatchlistStock } from '../stocks/store.js';
+import { checkOwner, findUniqueWatchlistStock } from '../stocks/shared.js';
+import type { StockListStore } from '../stocks/store.js';
 import { formatShanghaiDate } from '../utils/date.js';
 import {
   parseAlertFrequencyArgs,
@@ -369,28 +367,6 @@ async function handleAlertSettingsCommand(params: {
   await respond(sections.join('\n\n'));
 }
 
-async function resolveWatchlistTarget(
-  rawTarget: string,
-  stockStore: StockListStore,
-  respond: (text: string) => Promise<void>,
-): Promise<WatchlistStock | undefined> {
-  const current = await stockStore.list();
-  const target = rawTarget.trim();
-  const normalizedCode = normalizeAShareCode(target) ?? target;
-  const key = normalizeStockName(target);
-  const exact = current.filter(item => item.code === normalizedCode || normalizeStockName(item.name) === key);
-  const matches = exact.length ? exact : current.filter(item => normalizeStockName(item.name).includes(key));
-  if (!matches.length) {
-    await respond(`自选股清单中未找到「${rawTarget}」，请先用 \`/股票添加\` 加入清单后再设置到价目标。`);
-    return undefined;
-  }
-  if (matches.length > 1) {
-    await respond(`${rawTarget} 在清单中匹配到多只股票，请指定 6 位代码：${formatStockTags(matches)}`);
-    return undefined;
-  }
-  return matches[0]!;
-}
-
 async function handleAlertPriceCommand(params: {
   rawArgs: string;
   stockStore: StockListStore;
@@ -422,7 +398,10 @@ async function handleAlertPriceCommand(params: {
     return;
   }
 
-  const stock = await resolveWatchlistTarget(parsed.target, stockStore, respond);
+  const stock = await findUniqueWatchlistStock(parsed.target, stockStore, respond, {
+    notFoundMessage: `自选股清单中未找到「${parsed.target}」，请先用 \`/股票添加\` 加入清单后再设置到价目标。`,
+    ambiguousCodeHint: '请指定 6 位代码',
+  });
   if (!stock) return;
 
   if (parsed.kind === 'query') {

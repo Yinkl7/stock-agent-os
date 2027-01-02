@@ -128,6 +128,18 @@ function parseCronField(raw: string, spec: CronFieldSpec): { values: Set<number>
   return { values, wildcard: field === '*' };
 }
 
+const MAX_DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function hasValidCalendarDay(months: Set<number>, days: Set<number>): boolean {
+  for (const month of months) {
+    const maxDay = MAX_DAYS_IN_MONTH[month] ?? 0;
+    for (const day of days) {
+      if (day <= maxDay) return true;
+    }
+  }
+  return false;
+}
+
 function parseCron(expression: string): ParsedCron {
   const parts = expression.trim().split(/\s+/);
   if (parts.length !== 5) throw new Error('标准 Cron 表达式必须包含 5 个字段（分 时 日 月 周）');
@@ -136,6 +148,9 @@ function parseCron(expression: string): ParsedCron {
   const dom = parseCronField(parts[2]!, { min: 1, max: 31 });
   const month = parseCronField(parts[3]!, { min: 1, max: 12 });
   const dow = parseCronField(parts[4]!, { min: 0, max: 6, normalizeDow: true });
+  if (!dom.wildcard && dow.wildcard && !hasValidCalendarDay(month.values, dom.values)) {
+    throw new Error('Cron 日期与月份组合无效（例如 2 月不存在 30/31 日）');
+  }
   return {
     minutes: min.values,
     hours: hour.values,

@@ -7,7 +7,7 @@ import {
   runStockAnalysis,
 } from '../analysis/index.js';
 import { stockChoices } from '../market/stock-data.js';
-import type { Stock, StockAnalysisSnapshot, StockDataClient } from '../market/types.js';
+import { hasAnySnapshotData, type Stock, type StockAnalysisSnapshot, type StockDataClient } from '../market/types.js';
 import { buildPrompt, type EvidenceItem, type MemberExecutionResult } from '../protocol.js';
 import { isWatchlistReviewRequest, runWatchlistReview } from '../review/index.js';
 import { formatShanghaiDate } from '../utils/date.js';
@@ -60,19 +60,6 @@ export async function runStockResearchCapability(
     evidenceItems: [],
     gaps: [],
   };
-}
-
-function hasAnySnapshotSection(snapshot: StockAnalysisSnapshot): boolean {
-  return [
-    snapshot.profile,
-    snapshot.business,
-    snapshot.valuation,
-    snapshot.financials,
-    snapshot.shareholders,
-    snapshot.holderCounts,
-    snapshot.fundFlows,
-    snapshot.researchReports,
-  ].some(section => section.status === 'ok');
 }
 
 function collectSnapshotSectionGaps(snapshot: StockAnalysisSnapshot): string[] {
@@ -189,7 +176,7 @@ async function runStockSnapshotCapability(input: MemberExecutionInput): Promise<
     );
   }
 
-  if (!hasAnySnapshotSection(snapshot)) {
+  if (!hasAnySnapshotData(snapshot)) {
     return fallbackSnapshotToResearch(
       input,
       `未能获取 ${stock.code} 有效基本面或行情快照数据，仅基于已有公开材料分析。`,
@@ -308,7 +295,7 @@ async function runStockDeepAnalysisCapability(input: MemberExecutionInput): Prom
   };
 }
 
-async function runWatchlistReviewCapability(input: MemberExecutionInput): Promise<MemberExecutionResult> {
+export async function runWatchlistReviewCapability(input: MemberExecutionInput): Promise<MemberExecutionResult> {
   if (input.enforceOwner && (!input.botOwnerOpenId || input.requesterOpenId !== input.botOwnerOpenId)) {
     return {
       status: 'failed',
@@ -330,9 +317,9 @@ async function runWatchlistReviewCapability(input: MemberExecutionInput): Promis
     onProgress: detail => input.onProgress?.(detail),
   });
 
-  if (result.emptyWatchlist) {
+  if (result.emptyWatchlist || result.marketClosed) {
     return {
-      status: 'empty',
+      status: result.emptyWatchlist ? 'empty' : 'success',
       text: result.answer,
       evidenceItems: [],
       gaps: [],

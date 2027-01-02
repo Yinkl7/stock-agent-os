@@ -13,6 +13,7 @@ import type {
 } from './draft-store.js';
 import { matchesStockFilter, sanitizeStockFilter, toStockListCardEntries } from './events.js';
 import type { StockListStore } from './store.js';
+import { parsePositivePage } from '../utils/pagination.js';
 
 export function toPreviewCard(draft: StockImportPreviewDraft, notice?: string): CardJson {
   return buildStockImportPreviewCard({
@@ -44,12 +45,6 @@ function sanitizeFallbackName(raw: unknown): string {
   return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 32);
 }
 
-function parsePageNumber(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(1, Math.trunc(raw));
-  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Math.max(1, Number.parseInt(raw.trim(), 10));
-  return 1;
-}
-
 export async function handleStockCardAction(
   action: CardAction,
   ownerOpenId: string | undefined,
@@ -76,7 +71,7 @@ export async function handleStockCardAction(
   }
 
   if (cardAction === 'stock_list_page') {
-    const page = parsePageNumber(action.value.page);
+    const page = parsePositivePage(action.value.page);
     const filter = sanitizeStockFilter(action.value.filter);
     try {
       const all = await stocks.list();
@@ -102,7 +97,7 @@ export async function handleStockCardAction(
   if (cardAction === 'stock_remove') {
     const code = typeof action.value.code === 'string' ? action.value.code.trim() : '';
     if (!code) return { toast: { type: 'error', content: '无效的股票代码。' } };
-    const page = parsePageNumber(action.value.page);
+    const page = parsePositivePage(action.value.page);
     const filter = sanitizeStockFilter(action.value.filter);
     try {
       const status = await stocks.remove(code);
@@ -136,13 +131,18 @@ export async function handleStockCardAction(
     if (!/^\d{6}$/.test(code)) {
       return { toast: { type: 'error', content: '无效的 A 股股票代码。' } };
     }
-    const name = (await directory.lookupName(code)) || sanitizeFallbackName(action.value.name) || code;
-    const status = await stocks.add({ code, name });
-    return {
-      toast: status === 'added'
-        ? { type: 'success', content: `已加入清单：${code} ${name}` }
-        : { type: 'info', content: `${code} ${name} 已在清单中` },
-    };
+    try {
+      const name = (await directory.lookupName(code)) || sanitizeFallbackName(action.value.name) || code;
+      const status = await stocks.add({ code, name });
+      return {
+        toast: status === 'added'
+          ? { type: 'success', content: `已加入清单：${code} ${name}` }
+          : { type: 'info', content: `${code} ${name} 已在清单中` },
+      };
+    } catch (error) {
+      console.error(`[股票清单] 快捷添加失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return { toast: { type: 'error', content: '加入股票清单失败，请检查清单文件后重试。' } };
+    }
   }
 
   const draftId = typeof action.value.draftId === 'string' ? action.value.draftId : '';
@@ -201,7 +201,13 @@ export async function handleStockCardAction(
     const code = typeof action.value.code === 'string' ? action.value.code.trim() : '';
     if (!query || !code) return { toast: { type: 'error', content: '无效的候选股票。' } };
 
-    const currentCodes = new Set((await stocks.list()).map(item => item.code));
+    let currentCodes: Set<string>;
+    try {
+      currentCodes = new Set((await stocks.list()).map(item => item.code));
+    } catch (error) {
+      console.error(`[股票清单] 导入候选读取失败 error_type=${error instanceof Error ? error.name : 'unknown'}`);
+      return { toast: { type: 'error', content: '读取股票清单失败，请检查清单文件后重试。' } };
+    }
     const picked = drafts.pickImportCandidateByQuery(draftId, query, code, currentCodes);
     if ('error' in picked) {
       if (picked.error === 'busy') return { toast: { type: 'info', content: '导入正在写入中，请稍候。' } };

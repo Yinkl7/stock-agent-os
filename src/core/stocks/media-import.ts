@@ -13,6 +13,8 @@ import { isImportIntentText, parseStockFileBuffer } from './parsers.js';
 import { checkOwner, formatStockTags } from './shared.js';
 import type { StockListStore } from './store.js';
 
+const MAX_STOCK_FILE_BYTES = 1 * 1024 * 1024;
+
 function previewTextSummary(draft: StockImportPreviewDraft): string {
   const lines = [`识别来源：${draft.sourceLabel}`];
   lines.push(`待新增（${draft.toAdd.length} 只）：${draft.toAdd.length ? formatStockTags(draft.toAdd) : '无'}`);
@@ -135,7 +137,7 @@ export async function handleStockMediaImport(params: StockMediaImportParams): Pr
     if (fileAttachments.length) {
       try {
         const targetFile = fileAttachments[0]!;
-        const downloaded = await downloadResource(sourceMessageId, targetFile.fileKey, 'file', undefined, AbortSignal.timeout(30_000));
+        const downloaded = await downloadResource(sourceMessageId, targetFile.fileKey, 'file', MAX_STOCK_FILE_BYTES, AbortSignal.timeout(30_000));
         const parsed = parseStockFileBuffer(downloaded.data, targetFile.fileName);
         collectedTokens.push(...parsed.tokens);
         sourceLabel = targetFile.fileName ? `文件导入（${targetFile.fileName}）` : '文本文件导入';

@@ -381,6 +381,7 @@ export function startFeishuBot(appId: string, appSecret: string, onMessage: OnMe
       const rawLength = headers?.['content-length'];
       const contentLength = typeof rawLength === 'string' || typeof rawLength === 'number' ? Number(rawLength) : NaN;
       if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        try { destroyStreamQuietly(response.getReadableStream()); } catch { /* 忽略清理期异常 */ }
         throw new Error(`附件大小超过 ${formatByteLimit(maxBytes)} 限制`);
       }
       const rawType = headers?.['content-type'];

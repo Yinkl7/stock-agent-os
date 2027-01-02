@@ -55,10 +55,16 @@ async function handle(input: unknown) {
   }
 }
 
+const MAX_PENDING_CHARS = 10 * 1024 * 1024;
 let pending = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => {
   pending += chunk;
+  if (pending.length > MAX_PENDING_CHARS) {
+    pending = '';
+    process.stderr.write(`[deepseek-reader-mcp] stdin buffer exceeded ${MAX_PENDING_CHARS} chars; cleared.\n`);
+    return;
+  }
   const lines = pending.split('\n');
   pending = lines.pop() ?? '';
   for (const line of lines) {

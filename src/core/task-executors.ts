@@ -11,6 +11,7 @@ import {
   summarizeAnnouncement,
   type AnnouncementQuery,
 } from './announcements/index.js';
+import { EMPTY_STOCK_STORE } from './capabilities/shared.js';
 import { runDispatchLoop } from './dispatch.js';
 import { queryStockData } from './market/stock-data.js';
 import type { Notice, Stock, StockDataClient } from './market/types.js';
@@ -23,6 +24,7 @@ import {
   recordWatchlistEventsFromNotices,
   runWatchlistStatusRefresh,
   toStockListCardEntries,
+  type StockListStore,
   type StockModule,
 } from './stocks/index.js';
 import type { RunnableTask } from './task-router.js';
@@ -63,7 +65,7 @@ async function runBoundedTask(params: {
   errorMessage: string;
   session: TaskSession;
   finish: (answer: string, candidates?: Stock[]) => Promise<void>;
-  work: (signal: AbortSignal) => Promise<{ status: 'success' | 'failed'; answer: string; candidates?: Stock[] }>;
+  work: (signal: AbortSignal) => Promise<{ status: 'success' | 'failed'; answer: string; candidates?: Stock[]; summary?: string }>;
 }): Promise<TaskExecutionResult> {
   const { taskId, label, timeoutMs, timeoutMessage, errorMessage, session, finish, work } = params;
   const deadline = new AbortController();
@@ -79,6 +81,9 @@ async function runBoundedTask(params: {
       outcome = { status: 'failed', summary: answer };
     } else {
       candidates = result.candidates;
+      if (result.summary) {
+        outcome = { status: 'success', summary: result.summary };
+      }
     }
   } catch (error) {
     session.signal.throwIfAborted();
@@ -129,6 +134,14 @@ async function executeStockLookup(ctx: TaskExecutionContext): Promise<TaskExecut
   return { status: 'success' };
 }
 
+function canAccessOwnerWatchlist(ctx: TaskExecutionContext): boolean {
+  return ctx.scheduled || Boolean(ctx.botOwnerOpenId && ctx.requesterOpenId === ctx.botOwnerOpenId);
+}
+
+function effectiveStockStore(ctx: TaskExecutionContext): StockListStore {
+  return canAccessOwnerWatchlist(ctx) ? ctx.stocks.store : EMPTY_STOCK_STORE;
+}
+
 async function executeStockAnalysis(
   task: Extract<RunnableTask, { kind: 'stock_analysis' }>,
   ctx: TaskExecutionContext,
@@ -148,7 +161,7 @@ async function executeStockAnalysis(
       goal: ctx.goal,
       now: ctx.now,
       reportDir: ctx.config.stockAnalysisDir ?? resolve('reports/stock-analysis'),
-      stockStore: ctx.stocks.store,
+      stockStore: effectiveStockStore(ctx),
       stockData: ctx.stockData,
       announcementReader: ctx.announcementReader,
       runAi: ctx.runAi,
@@ -219,7 +232,7 @@ async function executeStockCompare(
       goal: ctx.goal,
       now: ctx.now,
       reportDir: ctx.config.stockCompareDir ?? resolve('reports/stock-compare'),
-      stockStore: ctx.stocks.store,
+      stockStore: effectiveStockStore(ctx),
       stockData: ctx.stockData,
       runAi: ctx.runAi,
       signal: boundedSignal,
@@ -478,7 +491,9 @@ export async function executeRoutedTask(task: RunnableTask, ctx: TaskExecutionCo
           const answer = direct
             ? await query(direct)
             : await runWatchlistAnnouncements(ctx.goal, ctx.stocks.store, query, named);
-          await recordWatchlistEventsFromNotices(ctx.stocks.store, observedNotices, ctx.now);
+          if (canAccessOwnerWatchlist(ctx)) {
+            await recordWatchlistEventsFromNotices(ctx.stocks.store, observedNotices, ctx.now);
+          }
           return {
             status: 'success',
             answer,
